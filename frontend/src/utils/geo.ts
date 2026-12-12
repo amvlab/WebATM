@@ -3,10 +3,10 @@
  */
 
 /**
- * Wrap a longitude (or longitude delta) into [-180, 180]. BlueSky only
- * normalizes longitude at aircraft creation (`cre` in
- * bluesky/traffic/traffic.py); `update_pos` integrates it unbounded, so an
- * aircraft that crosses the antimeridian keeps reporting lon beyond ±180.
+ * Wrap a longitude (or longitude delta) into [-180, 180]. Not every BlueSky
+ * wraps while flying: amvlab's `update_pos` (bluesky/traffic/traffic.py)
+ * does, but versions that only normalize at creation keep reporting lon
+ * beyond ±180 after an antimeridian crossing.
  */
 export function normalizeLongitude(lon: number): number {
     if (lon >= -180 && lon <= 180) return lon;

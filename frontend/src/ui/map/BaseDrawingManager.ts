@@ -1,6 +1,7 @@
 import type { MapDisplay } from './MapDisplay';
 import type { MapMouseEvent } from 'maplibre-gl';
-import type { NavaidSnapper } from './navdata/NavaidSnapper';
+import type { NavaidSnapper, SnapResult } from './navdata/NavaidSnapper';
+import { normalizeLongitude, unwrapLongitude } from '../../utils/geo';
 import { DRAWING_CURSOR } from '../../utils/maplibre';
 import { isTextEntryTarget } from '../../utils/dom';
 import { claimDrawing, releaseDrawing } from './drawingExclusion';
@@ -33,6 +34,9 @@ export abstract class BaseDrawingManager {
     private mapRightClickHandler: ((e: MapMouseEvent) => void) | null = null;
     private mapMouseMoveHandler: ((e: MapMouseEvent) => void) | null = null;
     private keyDownHandler: ((e: KeyboardEvent) => void) | null = null;
+
+    // Longitude of the current draw's first click; see drawingPointAt().
+    private anchorLng: number | null = null;
 
     // Aborted in destroy(); subclasses register any long-lived document or
     // window listeners with this signal so app teardown removes them.
@@ -102,6 +106,8 @@ export abstract class BaseDrawingManager {
         // aircraft placement) so two tools never consume the same clicks.
         claimDrawing(this, () => this.cancelDrawing());
 
+        this.anchorLng = null;
+
         // A double-click during a draw is two placement clicks, not a zoom
         // request; restored in suspendMapInteraction().
         map.doubleClickZoom.disable();
@@ -168,12 +174,8 @@ export abstract class BaseDrawingManager {
         // finish a two-click shape (box/circle) with degenerate geometry.
         if (e.originalEvent.detail > 1) return;
 
-        // Snap to a nearby navaid when enabled, else use the raw click.
-        const snapped = this.navaidSnapper.snap(e);
-        const point = snapped
-            ? { lat: snapped.lat, lng: snapped.lng }
-            : { lat: e.lngLat.lat, lng: e.lngLat.lng };
-
+        const point = this.drawingPointAt(e, this.navaidSnapper.snap(e));
+        this.anchorLng ??= point.lng;
         this.onPointAdded(point);
     }
 
@@ -191,11 +193,24 @@ export abstract class BaseDrawingManager {
         // would actually commit.
         const snapped = this.navaidSnapper.snap(e);
         this.navaidSnapper.showHighlight(snapped);
-        this.onCursorMove(
-            snapped
-                ? { lat: snapped.lat, lng: snapped.lng }
-                : { lat: e.lngLat.lat, lng: e.lngLat.lng }
-        );
+        this.onCursorMove(this.drawingPointAt(e, snapped));
+    }
+
+    /**
+     * The point a click or cursor move stands for: the snapped navaid when
+     * there is one, else the cursor. MapLibre reports longitudes beyond ±180
+     * on a repeated world copy, which BlueSky would store as given, so the
+     * first point of a draw is wrapped into [-180, 180] and later points stay
+     * in the world copy nearest it, keeping a shape's vertices contiguous.
+     */
+    private drawingPointAt(e: MapMouseEvent, snapped: SnapResult | null): DrawingPoint {
+        const { lat, lng } = snapped ?? e.lngLat;
+        return {
+            lat,
+            lng: this.anchorLng === null
+                ? normalizeLongitude(lng)
+                : unwrapLongitude(lng, this.anchorLng)
+        };
     }
 
     private onKeyDown(e: KeyboardEvent): void {

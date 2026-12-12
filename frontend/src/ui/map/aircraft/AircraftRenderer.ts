@@ -3,7 +3,7 @@ import { DataProcessor } from '../../../data/DataProcessor';
 import { AircraftData, AircraftTrailHistory, DisplayOptions } from '../../../data/types';
 import { StateManager } from '../../../core/StateManager';
 import { EntityRenderer, EntityShapeDrawer, EntityRenderConfig } from '../EntityRenderer';
-import { featureCollection, lineStringFeature } from '../../../utils/geojson';
+import { featureCollection, lineStringFeature, unwrapLngLatPath } from '../../../utils/geojson';
 import { logger } from '../../../utils/Logger';
 import { isValidCoordinate, buildConditionalColorExpr } from '../../../utils/maplibre';
 
@@ -329,7 +329,9 @@ export class AircraftRenderer extends EntityRenderer<AircraftData> {
                 continue;
             }
 
-            trailFeatures.push(lineStringFeature(trailData.coordinates, {
+            // Stored points are wrapped to [-180, 180]; unwrap so a trail
+            // crossing the antimeridian is not drawn around the world.
+            trailFeatures.push(lineStringFeature(unwrapLngLatPath(trailData.coordinates), {
                 aircraftId: id,
                 selected: id === this.selectedEntity,
                 in_conflict: this.getConflictStatus(aircraftData, index)

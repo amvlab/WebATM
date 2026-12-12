@@ -87,6 +87,17 @@ describe('RouteConstraintsModal', () => {
         expect(onCancel).not.toHaveBeenCalled();
     });
 
+    it('sends a real-world longitude for a waypoint drawn past the date line', async () => {
+        const modal = makeModal();
+        modal.show('KL204', [{ lat: -17, lng: 178 }, { lat: -14, lng: 188 }], 'ft', 'knots');
+
+        (document.getElementById('submit-route-constraints-btn') as HTMLButtonElement).click();
+        await vi.waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1));
+
+        expect(sendCommand).toHaveBeenCalledWith('ADDWPT KL204 -17.000000,178.000000');
+        expect(sendCommand).toHaveBeenCalledWith('ADDWPT KL204 -14.000000,-172.000000');
+    });
+
     it('a second submit click while commands are still sending is ignored', async () => {
         const resolvers: Array<(ok: boolean) => void> = [];
         sendCommand = vi.fn<(cmd: string) => Promise<boolean>>(

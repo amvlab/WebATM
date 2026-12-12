@@ -9,6 +9,7 @@ import { AircraftRoutes } from './aircraft/AircraftRoutes';
 import type { AircraftRoute3DRenderer } from './aircraft/AircraftRoute3DRenderer';
 import { StateManager } from '../../core/StateManager';
 import { logger } from '../../utils/Logger';
+import { normalizeLongitude } from '../../utils/geo';
 
 /** Camera snapshot taken before a Three.js layer change disturbs the viewport. */
 interface SavedView {
@@ -173,8 +174,8 @@ export class MapOverlay {
         }
 
         map.on('mousemove', (e) => {
-            const { lng, lat } = e.lngLat;
-            this.updateCursorPosition(lat, lng);
+            // lng is beyond ±180 on a repeated world copy.
+            this.updateCursorPosition(e.lngLat.lat, normalizeLongitude(e.lngLat.lng));
         });
 
         // 'mouseleave' only fires for layer-delegated listeners; the map-level

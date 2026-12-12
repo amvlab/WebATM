@@ -1,6 +1,6 @@
 import { MapDisplay } from '../MapDisplay';
 import { StateManager } from '../../../core/StateManager';
-import { lineStringFeature, pointFeature, toLngLatCoords } from '../../../utils/geojson';
+import { lineStringFeature, pointFeature, toLngLatCoords, unwrapLngLatPath } from '../../../utils/geojson';
 import {
     ensureGeoJSONSource,
     ensureLayer,
@@ -25,6 +25,11 @@ const LAYERS = [
     'temp-route-draw-line',
     'temp-route-draw-leader'
 ];
+
+/** A preview line, unwrapped so a leg across ±180 is drawn the short way. */
+function pathFeature(points: Array<{ lat: number; lng: number }>): GeoJSON.Feature<GeoJSON.LineString> {
+    return lineStringFeature(unwrapLngLatPath(toLngLatCoords(points)));
+}
 
 /**
  * RouteDrawingPreview - Temporary map sources and layers for the route
@@ -141,7 +146,7 @@ export class RouteDrawingPreview {
             map,
             'temp-route-draw-line',
             routePoints.length >= 2
-                ? [lineStringFeature(toLngLatCoords(routePoints))]
+                ? [pathFeature(routePoints)]
                 : []
         );
 
@@ -149,7 +154,7 @@ export class RouteDrawingPreview {
             map,
             'temp-route-draw-leader',
             leaderAnchor && routePoints.length >= 1
-                ? [lineStringFeature(toLngLatCoords([leaderAnchor, routePoints[0]]))]
+                ? [pathFeature([leaderAnchor, routePoints[0]])]
                 : []
         );
     }
@@ -178,7 +183,7 @@ export class RouteDrawingPreview {
         updateSourceFeatures(
             map,
             'temp-route-draw-preview',
-            start ? [lineStringFeature(toLngLatCoords([start, cursor]))] : []
+            start ? [pathFeature([start, cursor])] : []
         );
     }
 
