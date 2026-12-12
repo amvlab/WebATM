@@ -139,8 +139,11 @@ export class SocketManager {
                 this.stateManager.updateState('aircraftTrailHistory', data);
             },
             onNodeInfo: (data: NodeInfo) => {
-                // Receiving nodeinfo means we're connected to BlueSky.
-                connectionStatus.onNodeInfoReceived();
+                // A disconnected proxy still answers get_nodes, with an
+                // empty list; only listed nodes prove the BlueSky link.
+                if (data.total_nodes > 0) {
+                    connectionStatus.onNodeInfoReceived();
+                }
 
                 if (data.active_node) {
                     this.stateManager.setActiveNode(data.active_node);

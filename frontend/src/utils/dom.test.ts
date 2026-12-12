@@ -6,7 +6,7 @@
  * stay covered.
  */
 import { describe, it, expect } from 'vitest';
-import { escapeHtml } from './dom';
+import { escapeHtml, isNearBottom, scrollToBottom } from './dom';
 
 describe('escapeHtml', () => {
     it('escapes the five HTML-significant characters', () => {
@@ -32,5 +32,32 @@ describe('escapeHtml', () => {
 
     it('passes plain text through unchanged', () => {
         expect(escapeHtml('EHAM Schiphol 52.3 4.8')).toBe('EHAM Schiphol 52.3 4.8');
+    });
+});
+
+describe('isNearBottom / scrollToBottom', () => {
+    /** happy-dom has no layout: a 1000px-tall content in a 100px viewport. */
+    function pane(scrollTop: number): HTMLElement {
+        const el = document.createElement('div');
+        Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => 1000 });
+        Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => 100 });
+        el.scrollTop = scrollTop;
+        return el;
+    }
+
+    it('is true at the bottom and within the threshold', () => {
+        expect(isNearBottom(pane(900))).toBe(true);
+        expect(isNearBottom(pane(861))).toBe(true);
+    });
+
+    it('is false once scrolled up past the threshold', () => {
+        expect(isNearBottom(pane(860))).toBe(false);
+        expect(isNearBottom(pane(895), 5)).toBe(false);
+    });
+
+    it('scrollToBottom moves to the end of the content', () => {
+        const el = pane(0);
+        scrollToBottom(el);
+        expect(el.scrollTop).toBe(1000);
     });
 });

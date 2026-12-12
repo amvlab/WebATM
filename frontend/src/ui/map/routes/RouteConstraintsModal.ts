@@ -2,6 +2,7 @@ import { modalManager } from '../../ModalManager';
 import type { App } from '../../../core/App';
 import { DataProcessor } from '../../../data/DataProcessor';
 import { AltitudeUnit, SpeedUnit } from '../../../data/types';
+import { normalizeLongitude } from '../../../utils/geo';
 import { logger } from '../../../utils/Logger';
 
 const MODAL_ID = 'route-constraints-modal';
@@ -308,7 +309,8 @@ export class RouteConstraintsModal {
             const hasAlt = alt !== null && !isNaN(alt);
             const hasSpd = spd !== null && !isNaN(spd);
 
-            const args = [`${pt.lat.toFixed(6)},${pt.lng.toFixed(6)}`];
+            // The drawn path may continue past ±180; BlueSky needs the real one.
+            const args = [`${pt.lat.toFixed(6)},${normalizeLongitude(pt.lng).toFixed(6)}`];
             if (hasAlt || hasSpd) {
                 args.push(hasAlt
                     ? String(Math.round(DataProcessor.altitudeToFeet(alt, altUnit)))

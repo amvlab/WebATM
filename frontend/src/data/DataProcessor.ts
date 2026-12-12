@@ -12,7 +12,7 @@
 import { AircraftData, SpeedType, SpeedUnit, AltitudeUnit, VerticalSpeedUnit } from './types';
 
 /** One knot in m/s (BlueSky's aero.kts). */
-const KTS = 0.514444;
+export const KTS = 0.514444;
 /** One foot in meters. */
 const FT = 0.3048;
 

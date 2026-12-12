@@ -119,6 +119,40 @@ describe('BaseDrawingManager', () => {
         expect(manager.points).toEqual([{ lat: 50, lng: 5 }]);
     });
 
+    describe('views that straddle the date line', () => {
+        it('wraps a first click made on a repeated world copy', () => {
+            manager.start();
+            map.fire('click', clickEvent(-13.8, 188));
+            expect(manager.points).toEqual([{ lat: -13.8, lng: -172 }]);
+        });
+
+        it('keeps later points and the cursor next to the first point', () => {
+            manager.start();
+            map.fire('click', clickEvent(5, 175));
+            map.fire('click', clickEvent(-5, 185));
+            map.fire('mousemove', clickEvent(0, 190));
+            expect(manager.points.map(p => p.lng)).toEqual([175, 185]);
+            expect(manager.cursorMoves).toEqual([{ lat: 0, lng: 190 }]);
+        });
+
+        it('keeps a snapped navaid next to the first point too', () => {
+            manager.start();
+            map.fire('click', clickEvent(-10, 178));
+            snapper.snap.mockReturnValue({ lat: -13.83, lng: -172 });
+            map.fire('click', clickEvent(-13.8, 188));
+            expect(manager.points[1]).toEqual({ lat: -13.83, lng: 188 });
+        });
+
+        it('starts each draw from a fresh first point', () => {
+            manager.start();
+            map.fire('click', clickEvent(5, 175));
+            manager.stop();
+            manager.start();
+            map.fire('click', clickEvent(5, -175));
+            expect(manager.points[1]).toEqual({ lat: 5, lng: -175 });
+        });
+    });
+
     it('ignores the second click of a double-click', () => {
         manager.start();
         map.fire('click', clickEvent(52, 4));

@@ -11,12 +11,7 @@ import {
 } from '../../../utils/maplibre';
 import { pointFeature, lineStringFeature } from '../../../utils/geojson';
 import { roundedBearing } from '../../../utils/geo';
-import {
-    AircraftCreationForm,
-    AircraftCreationData,
-    convertAltitudeToFeet,
-    convertSpeedToKnots
-} from './AircraftCreationForm';
+import { AircraftCreationForm, AircraftCreationData, sendCreCommand } from './AircraftCreationForm';
 
 const POSITION_SOURCE = 'temp-aircraft-position';
 const POSITION_LAYER = 'temp-aircraft-position-layer';
@@ -188,27 +183,9 @@ export class AircraftCreationManager extends BaseDrawingManager {
         }
 
         const [position, headingPoint] = this.drawingPoints;
-        const heading = roundedBearing(
-            position[1],
-            position[0],
-            headingPoint[1],
-            headingPoint[0]
-        );
+        const heading = roundedBearing(position[1], position[0], headingPoint[1], headingPoint[0]);
 
-        // Convert units to BlueSky format (always feet and knots)
-        const altFeet = convertAltitudeToFeet(this.currentAircraftData.altDisplay, this.currentAircraftData.altUnit);
-        const speedKnots = convertSpeedToKnots(this.currentAircraftData.spdDisplay, this.currentAircraftData.spdUnit);
-
-        const command = `CRE ${this.currentAircraftData.id},${this.currentAircraftData.actype},${position[1]},${position[0]},${heading},${altFeet},${speedKnots}`;
-        logger.info('AircraftCreationManager', `Creating aircraft with command: ${command}`);
-
-        if (window.app) {
-            window.app.sendCommand(command);
-            window.app.getConsole()?.displaySentCommand(command);
-        } else {
-            logger.error('AircraftCreationManager', 'Cannot send command: app not available');
-        }
-
+        sendCreCommand(this.currentAircraftData, position[1], position[0], heading);
         this.cancelDrawing();
     }
 

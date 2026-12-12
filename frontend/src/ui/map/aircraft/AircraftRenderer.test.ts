@@ -315,6 +315,40 @@ describe('AircraftRenderer trails', () => {
         expect(lastTrails(map).features).toHaveLength(0);
     });
 
+    it('draws a trail crossing the antimeridian across it, not around the world', () => {
+        const map = fakeMap();
+        const renderer = makeRenderer(map, { ...BASE_OPTIONS, showAircraftTrails: true });
+
+        // Eastbound over the date line: StateManager wraps BlueSky's 180.1 to -179.9.
+        renderer.updateAircraftDisplay(frame(0, 179.8));
+        renderer.updateAircraftDisplay(frame(5, 179.9));
+        renderer.updateAircraftDisplay(frame(10, -179.9));
+        renderer.updateAircraftDisplay(frame(15, -179.8));
+
+        const lons = (lastTrails(map).features[0].geometry as GeoJSON.LineString)
+            .coordinates.map(([lon]) => lon);
+        expect(lons[0]).toBe(179.8);
+        expect(lons[1]).toBe(179.9);
+        expect(lons[2]).toBeCloseTo(180.1);
+        expect(lons[3]).toBeCloseTo(180.2);
+    });
+
+    it('draws a server-recorded trail that crossed the antimeridian westbound', () => {
+        const map = fakeMap();
+        const renderer = makeRenderer(map, { ...BASE_OPTIONS, showAircraftTrails: true });
+        renderer.updateAircraftDisplay(frame(100, 179.7));
+
+        renderer.seedTrails({ simt: 98, trails: { KL204: [[-179.8, 52.0], [-179.9, 52.0], [179.9, 52.0]] } });
+        renderer.updateAircraftDisplay(frame(103, 179.7));
+
+        const lons = (lastTrails(map).features[0].geometry as GeoJSON.LineString)
+            .coordinates.map(([lon]) => lon);
+        expect(lons[0]).toBe(-179.8);
+        expect(lons[1]).toBe(-179.9);
+        expect(lons[2]).toBeCloseTo(-180.1);
+        expect(lons[3]).toBeCloseTo(-180.3);
+    });
+
     it('seeds the complete server-recorded history and keeps extending it', () => {
         const map = fakeMap();
         const renderer = makeRenderer(map, { ...BASE_OPTIONS, showAircraftTrails: true });

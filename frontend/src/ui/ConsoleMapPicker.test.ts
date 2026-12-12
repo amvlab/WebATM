@@ -206,6 +206,66 @@ describe('ConsoleMapPicker navaid snapping', () => {
         );
     });
 
+    describe('views that straddle the date line', () => {
+        it('wraps a coordinate picked on a repeated world copy', () => {
+            picker.enable(latContext);
+            map.fire('click', clickEvent(-13.8, 188));
+
+            expect(consoleInstance.insertGeoValue).toHaveBeenCalledWith(
+                '-13.800000,-172.000000',
+                2,
+                2
+            );
+        });
+
+        it('keeps the next POLY vertex next to the previous one', () => {
+            picker.enable({
+                kind: 'lat',
+                currentArgIndex: 3,
+                params: ['name', 'lat', 'lon', 'lat', 'lon'],
+                parts: ['POLY', 'AREA1', '5.000000', '175.000000', ''],
+                command: 'POLY'
+            });
+            map.fire('click', clickEvent(-5, 185));
+
+            expect(consoleInstance.insertGeoValue).toHaveBeenCalledWith(
+                '-5.000000,185.000000',
+                3,
+                2
+            );
+        });
+
+        it('does not measure a re-picked coordinate from the value it replaces', () => {
+            picker.enable({
+                kind: 'lat',
+                currentArgIndex: 1,
+                params: ['name', 'lat', 'lon'],
+                parts: ['DEFWPT', 'OCEAN', '-13.800000', '-174.000000'],
+                command: 'DEFWPT'
+            });
+            map.fire('click', clickEvent(-17, 178));
+
+            expect(consoleInstance.insertGeoValue).toHaveBeenCalledWith(
+                '-17.000000,178.000000',
+                1,
+                2
+            );
+        });
+
+        it('draws the heading guide-line the short way to the cursor', () => {
+            picker.enable({
+                ...hdgContext,
+                parts: ['CRE', 'AC', 'B738', '-13.800000', '-172.000000', '']
+            });
+            map.fire('mousemove', clickEvent(-13.8, 190));
+
+            expect(lastGuideCoords(map)).toEqual([
+                [-172, -13.8],
+                [-170, -13.8]
+            ]);
+        });
+    });
+
     it('disable() leaves a drawing banner it did not show untouched', () => {
         // Banner put up by a route/shape drawing manager, not the picker.
         document.body.insertAdjacentHTML(

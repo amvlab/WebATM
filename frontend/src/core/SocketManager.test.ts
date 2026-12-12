@@ -42,7 +42,8 @@ vi.mock('socket.io-client', () => ({
 
 import { SocketManager } from './SocketManager';
 import { StateManager } from './StateManager';
-import { AircraftData, SimInfo } from '../data/types';
+import { AircraftData, NodeInfo, SimInfo } from '../data/types';
+import { connectionStatus } from './ConnectionStatusService';
 
 const simInfo = (): SimInfo => ({
     speed: 1, simdt: 0.05, simt: 10, simutc: '', ntraf: 1, state: 2, scenname: 'test',
@@ -125,6 +126,41 @@ describe('SocketManager shape events', () => {
     it('ignores an empty polyline envelope', () => {
         mockSocket.fire('polyline', { polys: {} });
         expect(stateManager.getShapeCount()).toBe(0);
+    });
+});
+
+describe('SocketManager node_info', () => {
+    let stateManager: StateManager;
+
+    const nodeInfo = (nodeIds: string[], activeNode: string | null): NodeInfo => ({
+        total_nodes: nodeIds.length,
+        active_node: activeNode,
+        nodes: Object.fromEntries(
+            nodeIds.map((id, i) => [id, { node_num: i + 1, status: 'init', time: '00:00:00' }])
+        ),
+        servers: {},
+    });
+
+    beforeEach(() => {
+        mockSocket.listeners.clear();
+        mockSocket.io.listeners.clear();
+        connectionStatus.reset();
+        stateManager = new StateManager();
+        new SocketManager(stateManager);
+    });
+
+    it('marks BlueSky connected when node_info lists nodes', () => {
+        mockSocket.fire('node_info', nodeInfo(['aa01'], 'aa01'));
+
+        expect(connectionStatus.isBlueSkyConnected()).toBe(true);
+        expect(stateManager.getState().activeNode).toBe('aa01');
+    });
+
+    // What a disconnected proxy answers to get_nodes (the Refresh button).
+    it('does not mark BlueSky connected on an empty node_info', () => {
+        mockSocket.fire('node_info', nodeInfo([], null));
+
+        expect(connectionStatus.isBlueSkyConnected()).toBe(false);
     });
 });
 

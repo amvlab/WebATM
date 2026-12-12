@@ -2,8 +2,8 @@ import { Map as MapLibreMap, MapMouseEvent } from 'maplibre-gl';
 import type { MapDisplay } from './map/MapDisplay';
 import type { Console } from './Console';
 import type { NavaidSnapper } from './map/navdata/NavaidSnapper';
-import { lineStringFeature, pointFeature } from '../utils/geojson';
-import { roundedBearing } from '../utils/geo';
+import { lineStringFeature, pointFeature, unwrapLngLatPath } from '../utils/geojson';
+import { normalizeLongitude, roundedBearing, unwrapLongitude } from '../utils/geo';
 import { logger } from '../utils/Logger';
 import {
     DRAWING_CURSOR,
@@ -100,25 +100,11 @@ export class ConsoleMapPicker {
         const map = this.mapDisplay.getMap();
         if (!map) return;
 
-        // Fast path: same kind, just refresh context (e.g. user kept typing
-        // other parts of the same argument).
+        // Same kind (the user kept typing): only the context changed, so
+        // refresh the overlays without rebinding the click handler.
         if (this.active === ctx.kind) {
             this.currentContext = ctx;
-            // The origin lat/lon tokens may have been edited - rebuild.
-            if (ctx.kind === 'hdg') {
-                this.ensureHeadingMouseMove(map);
-                this.ensurePositionMarker(map);
-                // Highlight the navaid the heading would aim at.
-                this.bindSnapHover(map);
-            } else {
-                this.removeHeadingGuide(map);
-                this.removePositionMarker(map);
-                this.ensurePolyOverlay(map);
-                if (this.POLY_FAMILY.has(ctx.command)) {
-                    this.bindPolyFinishHandlers(map);
-                }
-                this.bindSnapHover(map);
-            }
+            this.syncOverlays(map, ctx);
             return;
         }
 
@@ -128,7 +114,6 @@ export class ConsoleMapPicker {
         this.active = ctx.kind;
         this.currentContext = ctx;
 
-        // Bind click handler once.
         this.clickHandler = (e: MapMouseEvent) => this.handleClick(e);
         map.on('click', this.clickHandler);
 
@@ -136,31 +121,30 @@ export class ConsoleMapPicker {
         const canvas = map.getCanvas();
         if (canvas) canvas.style.cursor = DRAWING_CURSOR;
 
-        // Show the hint text next to the console input.
         this.showHint(ctx.kind);
+        this.syncOverlays(map, ctx);
 
-        // Heading picking (CRE only) also draws a dashed guide line from the
-        // typed lat/lon to the cursor, plus a red marker at the origin.
+        logger.debug('ConsoleMapPicker', `Enabled for ${ctx.kind}`);
+    }
+
+    /**
+     * Bring the map overlays in line with the context. Idempotent.
+     * hdg: guide line and origin marker. lat/lon: the POLY-family preview
+     * with right-click (finish) / Escape (cancel). Both: navaid snap highlight.
+     */
+    private syncOverlays(map: MapLibreMap, ctx: GeoContext): void {
         if (ctx.kind === 'hdg') {
             this.ensureHeadingMouseMove(map);
             this.ensurePositionMarker(map);
-            // Highlight the navaid a heading click would aim at.
-            this.bindSnapHover(map);
         } else {
-            // POLY/POLYALT/POLYLINE: render confirmed vertices, the line
-            // through them, and a live preview segment from the last vertex
-            // to the mouse. No-op for any non-POLY command.
+            this.removeHeadingGuide(map);
+            this.removePositionMarker(map);
             this.ensurePolyOverlay(map);
-            // For POLY-family also wire right-click (finish) and Escape
-            // (cancel), matching the ShapeDrawingManager UX.
             if (this.POLY_FAMILY.has(ctx.command)) {
                 this.bindPolyFinishHandlers(map);
             }
-            // Highlight the navaid a click would snap to (lat/lon picks).
-            this.bindSnapHover(map);
         }
-
-        logger.debug('ConsoleMapPicker', `Enabled for ${ctx.kind}`);
+        this.bindSnapHover(map);
     }
 
     /**
@@ -330,24 +314,17 @@ export class ConsoleMapPicker {
         // synchronously return focus to the console input.
         if (e.originalEvent) e.originalEvent.preventDefault();
 
-        // Snap to a nearby navaid: coordinate picks land on it, heading picks
-        // aim at it. Mirrors the Draw-Aircraft flow (AircraftCreationManager).
-        let clickLat = e.lngLat.lat;
-        let clickLon = e.lngLat.lng;
-        const snapped = this.navaidSnapper.snap(e);
-        if (snapped) {
-            clickLat = snapped.lat;
-            clickLon = snapped.lng;
-        }
+        // The pick stays next to the lon just before its slot (the previous
+        // POLY vertex, a BOX's first corner; arg i lives at parts[i + 1]).
+        // Pairs from the slot onwards are no reference: the pick replaces them.
+        const latIdx = ctx.kind === 'lon' ? ctx.currentArgIndex - 1 : ctx.currentArgIndex;
+        const prevLon = ctx.params[latIdx - 1] === 'lon' ? parseFloat(ctx.parts[latIdx]) : NaN;
+        const { lat: clickLat, lon: clickLon } = this.pickPoint(e, prevLon);
 
         if (ctx.kind === 'lat' || ctx.kind === 'lon') {
             // Insert the lat,lon pair at the *current* cursor slot, so
             // commands with repeating pairs (POLY name,lat,lon,lat,lon,...)
             // append at the cursor instead of overwriting the first pair.
-            const latIdx =
-                ctx.kind === 'lat'
-                    ? ctx.currentArgIndex
-                    : ctx.currentArgIndex - 1;
             const lonIdx = latIdx + 1;
 
             if (
@@ -402,6 +379,20 @@ export class ConsoleMapPicker {
     }
 
     /**
+     * The point a click or cursor move stands for: the snapped navaid when
+     * one is in range, else the cursor. MapLibre reports longitudes beyond
+     * ±180 on a repeated world copy, so the longitude is kept in the copy
+     * nearest `refLon`, or wrapped into [-180, 180] when that is NaN.
+     */
+    private pickPoint(e: MapMouseEvent, refLon: number): { lat: number; lon: number } {
+        const { lat, lng } = this.navaidSnapper.snap(e) ?? e.lngLat;
+        return {
+            lat,
+            lon: Number.isFinite(refLon) ? unwrapLongitude(lng, refLon) : normalizeLongitude(lng)
+        };
+    }
+
+    /**
      * Update the heading guide line as the mouse moves across the map.
      */
     private handleHeadingMouseMove(
@@ -412,11 +403,8 @@ export class ConsoleMapPicker {
         const map = this.mapDisplay.getMap();
         if (!map) return;
 
-        // Snap the endpoint to a nearby navaid so the previewed guide line and
-        // bearing match what a click commits; raw cursor when nothing is in range.
-        const snapped = this.navaidSnapper.snap(e);
-        const endLon = snapped ? snapped.lng : e.lngLat.lng;
-        const endLat = snapped ? snapped.lat : e.lngLat.lat;
+        // The point a click would commit.
+        const { lat: endLat, lon: endLon } = this.pickPoint(e, originLon);
 
         ensureGeoJSONSource(map, this.GUIDE_SOURCE_ID);
         ensureLayer(map, {
@@ -581,8 +569,9 @@ export class ConsoleMapPicker {
         const verts = this.resolveVertices();
         if (verts.length === 0) return;
 
-        const cursor: [number, number] = [e.lngLat.lng, e.lngLat.lat];
         const last = verts[verts.length - 1];
+        const { lat, lon } = this.pickPoint(e, last[0]);
+        const cursor: [number, number] = [lon, lat];
         const isClosed = ctx.command !== 'POLYLINE';
 
         const previewCoords: Array<[number, number]> = [last, cursor];
@@ -623,7 +612,7 @@ export class ConsoleMapPicker {
                 ...(style.dashed ? { 'line-dasharray': [3, 3] } : {})
             }
         });
-        updateSourceFeatures(map, sourceId, [lineStringFeature(coords)]);
+        updateSourceFeatures(map, sourceId, [lineStringFeature(unwrapLngLatPath(coords))]);
     }
 
     /**

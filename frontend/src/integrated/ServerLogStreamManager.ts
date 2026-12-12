@@ -1,6 +1,7 @@
 import type { Socket } from 'socket.io-client';
 import type { ServerLogBatch, ServerLogLine } from '../data/types';
 import { logger } from '../utils/Logger';
+import { isNearBottom, scrollToBottom } from '../utils/dom';
 
 /**
  * Live "Server Log" tab (integrated build only): a third tab next to Echo /
@@ -152,7 +153,7 @@ export class ServerLogStreamManager {
 
         // Lines stream in while the pane is hidden (where scrollHeight is 0,
         // so auto-scroll can't track them): jump to the newest lines now.
-        if (this.output) this.output.scrollTop = this.output.scrollHeight;
+        if (this.output) scrollToBottom(this.output);
 
         if (!this.historyRequested) {
             this.historyRequested = true;
@@ -183,7 +184,7 @@ export class ServerLogStreamManager {
         if (fresh.length === 0) return;
         for (const it of fresh) this.seqSet.add(it.seq);
 
-        const nearBottom = this.isNearBottom();
+        const nearBottom = isNearBottom(this.output);
         const lastSeq = this.items.length ? this.items[this.items.length - 1].seq : 0;
         const pureAppend = fresh.every((it) => it.seq > lastSeq);
 
@@ -206,7 +207,7 @@ export class ServerLogStreamManager {
             this.fullRender();
         }
 
-        if (nearBottom) this.output.scrollTop = this.output.scrollHeight;
+        if (nearBottom) scrollToBottom(this.output);
     }
 
     private lineEl(text: string): HTMLElement {
@@ -230,11 +231,6 @@ export class ServerLogStreamManager {
             if (dropped) this.seqSet.delete(dropped.seq);
             if (this.output.firstChild) this.output.removeChild(this.output.firstChild);
         }
-    }
-
-    private isNearBottom(): boolean {
-        if (!this.output) return true;
-        return this.output.scrollHeight - this.output.scrollTop - this.output.clientHeight < 40;
     }
 
     public clear(): void {

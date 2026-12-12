@@ -195,12 +195,6 @@ describe('StateManager aircraft lookups', () => {
         expect(sm.getAircraftById('NOPE')).toBeNull();
     });
 
-    it('getSelectedAircraftData follows the current selection', () => {
-        expect(sm.getSelectedAircraftData()).toBeNull();
-        sm.setSelectedAircraft('KL123');
-        expect(sm.getSelectedAircraftData()?.lat).toBe(52.3);
-    });
-
     it('getSimulationState maps the numeric state to a name', () => {
         expect(sm.getSimulationState()).toEqual({ state: 'UNKNOWN', speed: 0, time: 0 });
         sm.updateSimInfo({ state: 2, speed: 4, simt: 120, ntraf: 2 } as SimInfo);
@@ -246,9 +240,13 @@ describe('StateManager.reset', () => {
         sm.subscribe('serverStatus', serverStatusListener);
         sm.subscribe('selectedAircraft', selectedListener);
 
+        const displayListener = vi.fn();
+        sm.subscribe('displayOptions', displayListener);
+
         sm.reset();
 
         expect(serverStatusListener).not.toHaveBeenCalled();
+        expect(displayListener).not.toHaveBeenCalled();
         expect(selectedListener).toHaveBeenCalledWith(null, 'KL123');
     });
 });

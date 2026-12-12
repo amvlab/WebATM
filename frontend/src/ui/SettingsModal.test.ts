@@ -8,15 +8,6 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
-vi.mock('./ConsoleManager', () => ({
-    consoleManager: {
-        error: vi.fn(),
-        warning: vi.fn(),
-        success: vi.fn(),
-        info: vi.fn()
-    }
-}));
-
 vi.mock('./ModalManager', () => ({
     modalManager: {
         registerModal: vi.fn(),
@@ -52,7 +43,6 @@ vi.mock('../utils/ThemeManager', () => ({
 import type { ModalEventHandler } from '../data/types';
 import { SettingsModal } from './SettingsModal';
 import { modalManager } from './ModalManager';
-import { consoleManager } from './ConsoleManager';
 
 function buildSettingsDom(): void {
     document.body.innerHTML = `
@@ -177,11 +167,13 @@ describe('SettingsModal connect flow', () => {
         input.value = '10.0.0.9';
         pressEnter(input);
 
+        const addMessage = vi.fn();
+        window.console_ui = { addMessage } as unknown as Window['console_ui'];
+
         expect(connectPostCount(fetchMock)).toBe(1);
         await flushAsync();
-        expect(vi.mocked(consoleManager.error)).toHaveBeenCalledWith(
-            'Connection failed: no server'
-        );
+        expect(addMessage).toHaveBeenCalledWith('Connection failed: no server', 'console-error');
+        delete window.console_ui;
     });
 
     it('a failed connect leaves Connect disabled when the server is down', async () => {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseNumericField } from './aircraftCreationValidation';
+import { parseNumericField, machMisreadOfKnots, MIN_CAS_KNOTS } from './aircraftCreationValidation';
 
 describe('parseNumericField', () => {
     it('parses plain and fractional numbers, ignoring whitespace', () => {
@@ -41,5 +41,37 @@ describe('parseNumericField', () => {
             ok: false, message: 'Latitude must be between -90 and 90'
         });
         expect(parseNumericField('-91', 'Latitude', range).ok).toBe(false);
+    });
+});
+
+describe('parseNumericField with an open-ended range', () => {
+    it('enforces only the bound that is given', () => {
+        expect(parseNumericField('-1', 'Speed', { min: 0 })).toEqual({
+            ok: false,
+            message: 'Speed must be at least 0'
+        });
+        expect(parseNumericField('0', 'Speed', { min: 0 })).toEqual({ ok: true, value: 0 });
+        expect(parseNumericField('1e9', 'Speed', { min: 0 })).toEqual({ ok: true, value: 1e9 });
+        expect(parseNumericField('5', 'Speed', { max: 4 })).toEqual({
+            ok: false,
+            message: 'Speed must be at most 4'
+        });
+    });
+});
+
+describe('machMisreadOfKnots', () => {
+    // Values observed on a live BlueSky: CRE at 1/2/3 kt spawns at Mach
+    // 0.51/1.03/1.54, while 0 and 4 kt are flown as CAS.
+    it('flags the whole-knot speeds BlueSky reads as Mach', () => {
+        expect(machMisreadOfKnots(1)).toBeCloseTo(0.51, 2);
+        expect(machMisreadOfKnots(2)).toBeCloseTo(1.03, 2);
+        expect(machMisreadOfKnots(3)).toBeCloseTo(1.54, 2);
+    });
+
+    it('passes zero and anything from MIN_CAS_KNOTS up', () => {
+        expect(MIN_CAS_KNOTS).toBe(4);
+        expect(machMisreadOfKnots(0)).toBeNull();
+        expect(machMisreadOfKnots(4)).toBeNull();
+        expect(machMisreadOfKnots(250)).toBeNull();
     });
 });

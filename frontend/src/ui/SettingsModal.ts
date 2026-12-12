@@ -3,7 +3,6 @@ import {
     ServerConfigResponse,
     ServerControlResponse
 } from '../data/types';
-import { consoleManager } from './ConsoleManager';
 import { modalManager } from './ModalManager';
 import { serverManager } from './ServerManager';
 import { logger, LogLevel } from '../utils/Logger';
@@ -429,11 +428,11 @@ export class SettingsModal {
                 return true;
             }
 
-            consoleManager.error(`Connection failed: ${result.error}`);
+            this.showError(`Connection failed: ${result.error}`);
             return false;
         } catch (error) {
             logger.error('SettingsModal', 'Error updating server settings:', error);
-            consoleManager.error(`Connection error: ${(error as Error).message}`);
+            this.showError(`Connection error: ${(error as Error).message}`);
             return false;
         } finally {
             // Restore the label, then recompute enabled/disabled from the
@@ -476,11 +475,11 @@ export class SettingsModal {
                 serverManager.resetStatus();
                 this.blueSkyServerRunning = false;
             } else {
-                consoleManager.error(`Disconnect failed: ${result.error}`);
+                this.showError(`Disconnect failed: ${result.error}`);
             }
         } catch (error) {
             logger.error('SettingsModal', 'Error disconnecting:', error);
-            consoleManager.error(`Disconnect error: ${(error as Error).message}`);
+            this.showError(`Disconnect error: ${(error as Error).message}`);
         }
     }
 
@@ -628,6 +627,10 @@ export class SettingsModal {
      */
     private saveServerIP(ip: string): void {
         storage.set(SettingsModal.SERVER_IP_KEY, ip);
+    }
+
+    private showError(message: string): void {
+        window.console_ui?.addMessage(message, 'console-error');
     }
 
     /**
