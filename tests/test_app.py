@@ -5,6 +5,8 @@ These build the real app via :func:`WebATM.app.create_app` (which constructs a
 through Flask's test client.
 """
 
+import logging
+
 import pytest
 
 from WebATM.app import create_app
@@ -649,6 +651,17 @@ class TestConfigureBasePath:
         )
         assert resp.status_code == 400
 
+    @pytest.mark.parametrize("base_path", [None, 123, ["/tmp"], {"path": "/tmp"}])
+    def test_rejects_non_string_base_path(self, client, base_path):
+        """A non-string base_path is a 400, not a 500."""
+        resp = client.post(
+            "/api/bluesky/configure-base-path", json={"base_path": base_path}
+        )
+        assert resp.status_code == 400
+        body = resp.get_json()
+        assert body["success"] is False
+        assert body["error"] == "base_path must be a string"
+
     def test_valid_path_creates_subdirs(self, client, tmp_path):
         resp = client.post(
             "/api/bluesky/configure-base-path", json={"base_path": str(tmp_path)}
@@ -689,6 +702,42 @@ class TestErrorHandling:
         # /health is GET-only; POSTing it is a 405, not a 500.
         resp = client.post("/health")
         assert resp.status_code == 405
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "/api/simulation/command",
+            "/api/server/config",
+            "/api/bluesky/configure-base-path",
+        ],
+    )
+    @pytest.mark.parametrize("body", ["[1]", '"abc"', "7"])
+    def test_non_object_json_body_is_not_a_500(self, client, monkeypatch, url, body):
+        import WebATM.proxy as proxy_pkg
+
+        # An ignored body means "connect to localhost"; keep that off the network.
+        monkeypatch.setattr(proxy_pkg, "BlueSkyProxy", _fake_proxy_class([]))
+        resp = client.post(url, data=body, content_type="application/json")
+        assert resp.status_code < 500
+
+    def test_unhandled_exception_returns_json_500_and_logs_traceback(
+        self, app_and_client, caplog
+    ):
+        """An unexpected error must leave a traceback in the logs."""
+        app, client = app_and_client
+
+        @app.route("/boom-test-route")
+        def boom():
+            raise ValueError("boom for the error-handler test")
+
+        with caplog.at_level(logging.ERROR, logger="WebATM.app"):
+            resp = client.get("/boom-test-route")
+
+        assert resp.status_code == 500
+        assert resp.get_json() == {"error": "Internal server error"}
+        assert "Unhandled exception handling GET /boom-test-route" in caplog.text
+        assert "ValueError: boom for the error-handler test" in caplog.text
+        assert "Traceback" in caplog.text
 
 
 class TestDisconnect:

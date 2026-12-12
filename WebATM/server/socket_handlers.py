@@ -8,7 +8,7 @@ BlueSky events.
 import time
 import uuid
 
-from flask import current_app, session
+from flask import current_app, request, session
 from flask_socketio import emit
 
 from ..bluesky_client import safe_decode
@@ -16,6 +16,14 @@ from ..logger import get_logger
 from ..utils import id2str
 
 logger = get_logger()
+
+# Upper bound on one add_nodes request: BlueSky spawns a process per node.
+MAX_NODES_PER_REQUEST = 16
+
+
+def _payload(data) -> dict:
+    """Return an event payload, or ``{}`` unless it is a JSON object."""
+    return data if isinstance(data, dict) else {}
 
 
 def _tracked_binary_server_id(proxy, server_id):
@@ -45,13 +53,13 @@ def _tracked_binary_node_id(proxy, node_id):
 
     Args:
         proxy (BlueSkyProxy): The current BlueSky proxy.
-        node_id (str): Hex-string node ID as sent by the frontend.
+        node_id: Hex-string node ID as sent by the frontend (any JSON value).
 
     Returns:
         bytes | None: The original binary node ID, or None when the node is
             not tracked.
     """
-    node_data = proxy.tracked_nodes.get(node_id)
+    node_data = proxy.tracked_nodes.get(node_id) if isinstance(node_id, str) else None
     if node_data is None:
         logger.debug(
             f"Could not find node ID for: {node_id} "
@@ -69,6 +77,13 @@ def register_socket_handlers(socketio, session_manager):
         session_manager (SessionManager): Session manager for tracking
             connected web clients.
     """
+
+    @socketio.on_error_default
+    def on_error(e):
+        """Log a handler's exception, which otherwise only reaches raw stderr."""
+        logger.exception(
+            f"Unhandled exception in Socket.IO '{request.event['message']}' handler"
+        )
 
     @socketio.on("connect")
     def on_connect(auth):
@@ -97,22 +112,17 @@ def register_socket_handlers(socketio, session_manager):
             f"Web client connected: {session_id} (total: {current_app.bluesky_proxy.connected_clients})"
         )
 
-        try:
-            snapshot = current_app.bluesky_proxy.get_current_data()
-            emit("initial_data", snapshot)
-            # Complete shape envelopes for this client only. A reconnecting
-            # browser needs them to prune shapes deleted while it was away
-            # (initial_data only ever adds shapes); other clients are already
-            # in sync, so this must not broadcast. node_info is NOT sent
-            # here: it would show "Connected (No Data)" before the user
-            # connects; it flows naturally once data arrives.
-            emit("poly", snapshot["poly_data"] or {"polys": {}})
-            emit("polyline", snapshot["polyline_data"] or {"polys": {}})
-            # Flown-track history of every current aircraft, so this browser
-            # shows complete trails even when it joined mid-simulation.
-            emit("trails", current_app.bluesky_proxy.trail_mgr.snapshot())
-        except Exception as e:
-            logger.info(f"Error sending initial data to {session_id}: {e}")
+        snapshot = current_app.bluesky_proxy.get_current_data()
+        emit("initial_data", snapshot)
+        # Complete shape envelopes for this client only: a reconnecting
+        # browser needs them to prune shapes deleted while it was away
+        # (initial_data only ever adds shapes). node_info is NOT sent here:
+        # it would show "Connected (No Data)" before the user connects.
+        emit("poly", snapshot["poly_data"] or {"polys": {}})
+        emit("polyline", snapshot["polyline_data"] or {"polys": {}})
+        # Flown-track history, so a browser joining mid-simulation shows
+        # complete trails.
+        emit("trails", current_app.bluesky_proxy.trail_mgr.snapshot())
 
     @socketio.on("disconnect")
     def on_disconnect(reason):
@@ -151,23 +161,20 @@ def register_socket_handlers(socketio, session_manager):
         user-visible text, so without the echo the command would vanish
         silently.
         """
-        command = (data or {}).get("command", "")
+        command = _payload(data).get("command", "")
         success = current_app.bluesky_proxy.send_command(command)
-        try:
-            emit("command_result", {"success": success, "command": command})
-            if not success:
-                emit(
-                    "echo",
-                    {
-                        "text": f"Command not sent — not connected to a "
-                        f"BlueSky server: {command}",
-                        "flags": 1,  # rendered as an error by the frontend
-                        "timestamp": time.time(),
-                        "sender": None,
-                    },
-                )
-        except Exception as e:
-            logger.info(f"Error emitting command result: {e}")
+        emit("command_result", {"success": success, "command": command})
+        if not success:
+            emit(
+                "echo",
+                {
+                    "text": f"Command not sent — not connected to a "
+                    f"BlueSky server: {command}",
+                    "flags": 1,  # rendered as an error by the frontend
+                    "timestamp": time.time(),
+                    "sender": None,
+                },
+            )
 
     @socketio.on("set_active_node")
     def on_set_active_node(data):
@@ -176,10 +183,7 @@ def register_socket_handlers(socketio, session_manager):
         Args:
             data (dict): Payload with the hex-string ``node_id``.
         """
-        node_id = (data or {}).get("node_id")
-        if not node_id:
-            return
-
+        node_id = _payload(data).get("node_id")
         binary_node_id = _tracked_binary_node_id(current_app.bluesky_proxy, node_id)
         if binary_node_id is None:
             return
@@ -187,8 +191,8 @@ def register_socket_handlers(socketio, session_manager):
         logger.info(f"Setting active node to: {node_id} (binary: {binary_node_id})")
         try:
             current_app.bluesky_proxy.actnode(binary_node_id)
-        except Exception as e:
-            logger.info(f"Error setting active node {node_id}: {e}")
+        except RuntimeError as e:  # not connected
+            logger.warning(f"Cannot set active node {node_id}: {e}")
 
     @socketio.on("get_nodes")
     def on_get_nodes():
@@ -196,33 +200,38 @@ def register_socket_handlers(socketio, session_manager):
 
         Triggers a ``node_info`` broadcast with the tracked nodes/servers.
         """
-        try:
-            current_app.bluesky_proxy._emit_node_info()
-        except Exception as e:
-            logger.info(f"Error getting nodes: {e}")
+        current_app.bluesky_proxy._emit_node_info()
 
     @socketio.on("add_nodes")
     def on_add_nodes(data):
         """Add simulation nodes to a server (``add_nodes`` event).
 
         Args:
-            data (dict): Payload with ``count`` (default 1) and an optional
-                ``server_id`` string, resolved to the tracked server's
-                binary ID before delegation.
+            data (dict): Payload with ``count`` (default 1, an integer from 1
+                to ``MAX_NODES_PER_REQUEST``) and an optional ``server_id``
+                string, resolved to the tracked server's binary ID before
+                delegation.
         """
+        payload = _payload(data)
+        count = payload.get("count", 1)
+        # BlueSky's server loop runs range(count) unguarded and spawns one
+        # process per node, so a bad count would crash or flood the server.
+        if type(count) is not int or not 1 <= count <= MAX_NODES_PER_REQUEST:
+            logger.warning(f"Ignoring add_nodes with invalid count: {count!r}")
+            return
+
+        server_id = payload.get("server_id") or None
+        if server_id is not None:
+            server_id = _tracked_binary_server_id(current_app.bluesky_proxy, server_id)
+            if server_id is None:
+                return
+
         try:
-            count = (data or {}).get("count", 1)
-            server_id = (data or {}).get("server_id")
-            if server_id and isinstance(server_id, str):
-                server_id = _tracked_binary_server_id(
-                    current_app.bluesky_proxy, server_id
-                )
-                if server_id is None:
-                    return
             current_app.bluesky_proxy.addnodes(count, server_id=server_id)
-            logger.info(f"Requested {count} new node(s) on server {server_id}")
-        except Exception as e:
-            logger.info(f"Error adding nodes: {e}")
+        except RuntimeError as e:  # not connected
+            logger.warning(f"Cannot add nodes: {e}")
+            return
+        logger.info(f"Requested {count} new node(s) on server {server_id}")
 
     @socketio.on("del_node")
     def on_del_node(data):
@@ -235,10 +244,7 @@ def register_socket_handlers(socketio, session_manager):
         Args:
             data (dict): Payload with the hex-string ``node_id``.
         """
-        node_id = (data or {}).get("node_id")
-        if not node_id:
-            return
-
+        node_id = _payload(data).get("node_id")
         binary_node_id = _tracked_binary_node_id(current_app.bluesky_proxy, node_id)
         if binary_node_id is None:
             return
@@ -248,5 +254,5 @@ def register_socket_handlers(socketio, session_manager):
         )
         try:
             current_app.bluesky_proxy.delnode(binary_node_id)
-        except Exception as e:
-            logger.info(f"Error deleting node {node_id}: {e}")
+        except RuntimeError as e:  # not connected
+            logger.warning(f"Cannot delete node {node_id}: {e}")

@@ -9,12 +9,24 @@ Provides standardized logging similar to TypeScript logging with:
 
 import inspect
 import logging
+import re
 import sys
 from pathlib import Path
 
+# ANSI colour/style sequences, e.g. Werkzeug's coloured request lines.
+_ANSI_STYLE = re.compile(r"\x1b\[[0-9;]*m")
+
 
 class FileNameFormatter(logging.Formatter):
-    """Custom formatter that adds a filename prefix to log messages."""
+    """Custom formatter that adds a filename prefix to log messages.
+
+    Args:
+        strip_ansi (bool): Remove ANSI colour codes, for non-terminal output.
+    """
+
+    def __init__(self, *args, strip_ansi: bool = False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.strip_ansi = strip_ansi
 
     def format(self, record):
         """Format a log record, prefixing the message with its source filename.
@@ -39,9 +51,10 @@ class FileNameFormatter(logging.Formatter):
         original_msg = record.msg
         record.msg = f"[{filename}] {record.msg}"
         try:
-            return super().format(record)
+            text = super().format(record)
         finally:
             record.msg = original_msg
+        return _ANSI_STYLE.sub("", text) if self.strip_ansi else text
 
 
 _log_format = "%(asctime)s - %(levelname)s - %(message)s"
@@ -70,16 +83,20 @@ def configure_logging(
     root_logger.setLevel(level)
     root_logger.handlers.clear()
 
-    formatter = FileNameFormatter(_log_format, datefmt=_date_format)
+    def formatter(strip_ansi: bool) -> FileNameFormatter:
+        return FileNameFormatter(
+            _log_format, datefmt=_date_format, strip_ansi=strip_ansi
+        )
 
     if include_console:
         console_handler = logging.StreamHandler(sys.stdout)
-        console_handler.setFormatter(formatter)
+        # Keep colours on a terminal; drop them when stdout is redirected.
+        console_handler.setFormatter(formatter(strip_ansi=not sys.stdout.isatty()))
         root_logger.addHandler(console_handler)
 
     if log_file:
         file_handler = logging.FileHandler(log_file)
-        file_handler.setFormatter(formatter)
+        file_handler.setFormatter(formatter(strip_ansi=True))
         root_logger.addHandler(file_handler)
 
 

@@ -15,7 +15,7 @@ import logging
 import os
 from pathlib import Path
 
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request
 from flask_socketio import SocketIO
 from werkzeug.exceptions import HTTPException
 
@@ -45,7 +45,6 @@ def create_app():
             :class:`flask_socketio.SocketIO` instance.
     """
 
-    # Create Flask app
     app = Flask(
         __name__,
         template_folder=Path(__file__).parent / "templates",
@@ -53,22 +52,18 @@ def create_app():
     )
     app.config["SECRET_KEY"] = "WebATM_ui_secret_key"
 
-    # Configure Flask and Werkzeug logging to use WebATM logger
     logger = get_logger("app")
     app.logger = logger
 
-    # Configure Werkzeug (Flask's web server) to use WebATM logger for HTTP access logs
+    # Route Werkzeug's HTTP access logs through the WebATM handlers.
     werkzeug_logger = logging.getLogger("werkzeug")
-    werkzeug_logger.handlers = []  # Clear default handlers
+    werkzeug_logger.handlers = []
     werkzeug_logger.setLevel(logging.INFO)
-    # Copy handlers from WebATM logger to Werkzeug logger
     for handler in logging.getLogger("WebATM").handlers:
         werkzeug_logger.addHandler(handler)
 
-    # Initialize session manager
     session_manager = SessionManager()
 
-    # Create SocketIO instance
     socketio = SocketIO(
         app,
         cors_allowed_origins="*",
@@ -79,39 +74,32 @@ def create_app():
         engineio_logger=False,
     )
 
-    # Create and configure the BlueSky proxy instance
     bluesky_proxy = BlueSkyProxy()
     bluesky_proxy.socketio = socketio
-    set_bluesky_proxy(bluesky_proxy)  # Set it globally for the subscriber callbacks
+    set_bluesky_proxy(bluesky_proxy)  # the global the subscriber callbacks use
 
     # NB: subscribers are NOT registered here — the network client doesn't
     # exist yet. register_subscribers() runs on connect instead (the
     # /api/server/config route, or the integrated auto-start hook).
-
-    # Store proxy reference in app for access in routes
     app.bluesky_proxy = bluesky_proxy
 
-    # === Error Handlers ===
     @app.errorhandler(Exception)
     def handle_exception(e):
         """Return 500 for unexpected errors while preserving HTTP error codes.
 
         HTTP errors keep their status (404, 405, ...) instead of being masked
-        as 500.
+        as 500. Logged here because a registered handler preempts Flask's
+        own log_exception.
         """
         if isinstance(e, HTTPException):
             return e
+        logger.exception(
+            f"Unhandled exception handling {request.method} {request.path}"
+        )
         return jsonify({"error": "Internal server error"}), 500
 
-    # === Register Routes and Handlers ===
-
-    # Register basic routes (index, commands, server config, health/status)
     register_basic_routes(app, session_manager)
-
-    # Register the BlueSky server reachability probe (/api/server/status)
     register_server_status_routes(app)
-
-    # Register all Socket.IO event handlers
     register_socket_handlers(socketio, session_manager)
 
     # Expose the session manager so optional extensions can reach it.
