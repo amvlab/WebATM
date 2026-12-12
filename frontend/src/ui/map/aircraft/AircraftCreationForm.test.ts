@@ -9,6 +9,8 @@
  *   settled non-openap value.
  * - Enter mirrors the visible submit button in both modes: Create Aircraft
  *   (manual) and Start Drawing (map).
+ * - Negative altitude/speed never reach BlueSky (it flies them: underground,
+ *   or backwards), and a speed BlueSky would read as Mach shows a warning.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { AircraftCreationForm, AircraftCreationData } from './AircraftCreationForm';
@@ -32,6 +34,10 @@ function setupDom(): void {
             </div>
             <input type="number" id="aircraft-alt-input">
             <input type="number" id="aircraft-spd-input">
+            <select id="speed-unit-select">
+                <option value="knots" selected>knots</option>
+                <option value="m/s">m/s</option>
+            </select>
             <div id="map-drawing-instruction" style="display: none;"></div>
             <button id="create-aircraft-submit"></button>
             <button id="start-aircraft-drawing" style="display: none;"></button>
@@ -178,6 +184,90 @@ describe('AircraftCreationForm', () => {
 
             expect(onStartDrawing).not.toHaveBeenCalled();
             expect(alert).toHaveBeenCalled();
+        });
+    });
+
+    describe('altitude and speed checks', () => {
+        const app = {
+            sendCommand: vi.fn(),
+            getConsole: () => null,
+            getState: () => ({ aircraftData: { id: [] } })
+        };
+
+        beforeEach(() => {
+            app.sendCommand.mockReset();
+            window.app = app as unknown as Window['app'];
+        });
+
+        function fillManual(alt: string, spd: string): void {
+            typeValue('aircraft-id-input', 'KL1');
+            typeValue('aircraft-type-input', 'A320');
+            typeValue('aircraft-lat-input', '52');
+            typeValue('aircraft-lon-input', '4');
+            typeValue('aircraft-hdg-input', '90');
+            typeValue('aircraft-alt-input', alt);
+            typeValue('aircraft-spd-input', spd);
+        }
+
+        function speedWarning(): string | null {
+            const warning = document.getElementById('aircraft-spd-warning');
+            return warning && warning.style.display !== 'none' ? warning.textContent : null;
+        }
+
+        it('manual mode: a negative speed alerts instead of sending CRE', () => {
+            fillManual('10000', '-250');
+            el('create-aircraft-submit').click();
+
+            expect(alert).toHaveBeenCalledWith('Speed must be at least 0');
+            expect(app.sendCommand).not.toHaveBeenCalled();
+        });
+
+        it('manual mode: a negative altitude alerts instead of sending CRE', () => {
+            fillManual('-5000', '250');
+            el('create-aircraft-submit').click();
+
+            expect(alert).toHaveBeenCalledWith('Altitude must be at least 0');
+            expect(app.sendCommand).not.toHaveBeenCalled();
+        });
+
+        it('map mode: a negative speed alerts instead of starting the draw', () => {
+            fillManual('10000', '-250');
+            const select = el<HTMLSelectElement>('aircraft-creation-mode');
+            select.value = 'map';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+            el('start-aircraft-drawing').click();
+
+            expect(alert).toHaveBeenCalledWith('Speed must be at least 0');
+            expect(onStartDrawing).not.toHaveBeenCalled();
+        });
+
+        it('warns while typing a speed BlueSky would read as Mach', () => {
+            typeValue('aircraft-spd-input', '2');
+            expect(speedWarning()).toContain('BlueSky reads 2 kt as Mach 1.03');
+
+            typeValue('aircraft-spd-input', '4');
+            expect(speedWarning()).toBeNull();
+
+            typeValue('aircraft-spd-input', '0');
+            expect(speedWarning()).toBeNull();
+        });
+
+        it('applies the Mach warning to the value converted from the display unit', () => {
+            el<HTMLSelectElement>('speed-unit-select').value = 'm/s';
+
+            typeValue('aircraft-spd-input', '1'); // 1 m/s -> 2 kt
+            expect(speedWarning()).toContain('BlueSky reads 2 kt as Mach 1.03');
+
+            typeValue('aircraft-spd-input', '15'); // 15 m/s -> 29 kt
+            expect(speedWarning()).toBeNull();
+        });
+
+        it('the Mach warning is advisory: the CRE is still sent', () => {
+            fillManual('100', '2');
+            el('create-aircraft-submit').click();
+
+            expect(app.sendCommand).toHaveBeenCalledWith('CRE KL1,A320,52,4,90,100,2');
+            expect(speedWarning()).toBeNull(); // cleared when the modal closes
         });
     });
 });

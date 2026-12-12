@@ -8,7 +8,12 @@ import {
 } from '../../../data/aircraftTypes';
 import { logger } from '../../../utils/Logger';
 import { Dropdown, rankByPrefixThenContains } from '../../../utils/dropdown';
-import { parseNumericField } from './aircraftCreationValidation';
+import {
+    parseNumericField,
+    machMisreadOfKnots,
+    MIN_CAS_KNOTS,
+    NumericRange
+} from './aircraftCreationValidation';
 
 /**
  * Form values captured for map-based creation: everything except the
@@ -16,43 +21,58 @@ import { parseNumericField } from './aircraftCreationValidation';
  */
 export interface AircraftCreationData {
     id: string;
-    actype: string; // Aircraft type
+    actype: string;
     altDisplay: number;
     altUnit: AltitudeUnit;
     spdDisplay: number;
     spdUnit: SpeedUnit;
 }
 
-/**
- * Convert altitude from any unit to feet (for BlueSky commands)
- */
-export function convertAltitudeToFeet(value: number, fromUnit: AltitudeUnit): number {
-    if (isNaN(value)) return NaN;
-    return Math.round(DataProcessor.altitudeToFeet(value, fromUnit));
+const INPUT_IDS = [
+    'aircraft-id-input',
+    'aircraft-type-input',
+    'aircraft-lat-input',
+    'aircraft-lon-input',
+    'aircraft-hdg-input',
+    'aircraft-alt-input',
+    'aircraft-spd-input'
+];
+
+const ALTITUDE_FIELD: Record<AltitudeUnit, { label: string; placeholder: string }> = {
+    m: { label: 'Altitude (m)', placeholder: 'e.g. 3048' },
+    km: { label: 'Altitude (km)', placeholder: 'e.g. 3.0' },
+    fl: { label: 'Flight Level (FL)', placeholder: 'e.g. 100 (for FL100)' },
+    ft: { label: 'Altitude (ft)', placeholder: 'e.g. 10000' }
+};
+
+/** Send `CRE acid,type,lat,lon,hdg,alt,spd` (whole feet and knots) and echo it in the console. */
+export function sendCreCommand(
+    data: AircraftCreationData,
+    lat: number,
+    lon: number,
+    heading: number
+): void {
+    const altFeet = Math.round(DataProcessor.altitudeToFeet(data.altDisplay, data.altUnit));
+    const speedKnots = Math.round(DataProcessor.speedToKnots(data.spdDisplay, data.spdUnit));
+    const command = `CRE ${data.id},${data.actype},${lat},${lon},${heading},${altFeet},${speedKnots}`;
+
+    if (!window.app) {
+        logger.error('AircraftCreationForm', 'Cannot send command: app not available');
+        return;
+    }
+    logger.info('AircraftCreationForm', 'Creating aircraft:', command);
+    window.app.sendCommand(command);
+    window.app.getConsole()?.displaySentCommand(command);
 }
 
 /**
- * Convert speed from any unit to knots (for BlueSky commands)
- */
-export function convertSpeedToKnots(value: number, fromUnit: SpeedUnit): number {
-    if (isNaN(value)) return NaN;
-    return Math.round(DataProcessor.speedToKnots(value, fromUnit));
-}
-
-/**
- * AircraftCreationForm - the Create Aircraft modal, extracted from
- * AircraftCreationManager.
- *
- * Owns the form half of aircraft creation: input validation, unit
- * labels/conversion, the aircraft-type autocomplete with openap warning,
- * the advisory duplicate-ID warning, and CRE command generation for
- * manual mode. Map mode hands the validated form data to the manager via
- * the onStartDrawing callback, which runs the map drawing state machine.
+ * The Create Aircraft modal: validation, unit labels, type autocomplete and
+ * advisory warnings. Manual mode sends the CRE itself; map mode hands the
+ * validated data to onStartDrawing, which runs the map drawing flow.
  */
 export class AircraftCreationForm {
     private creationMode: 'manual' | 'map' = 'manual';
 
-    // Aircraft type autocomplete dropdown (for the Create Aircraft modal)
     private typeDropdown: Dropdown<string> | null = null;
 
     constructor(private readonly onStartDrawing: (data: AircraftCreationData) => void) {
@@ -70,174 +90,78 @@ export class AircraftCreationForm {
     }
 
     private setupModalHandlers(): void {
-        // Handle Create Aircraft submit button
-        const submitBtn = document.getElementById('create-aircraft-submit');
-        if (submitBtn) {
-            submitBtn.addEventListener('click', () => {
-                this.onSubmitClick();
-            });
-        }
+        document.getElementById('create-aircraft-submit')
+            ?.addEventListener('click', () => this.onSubmitClick());
+        document.getElementById('start-aircraft-drawing')
+            ?.addEventListener('click', () => this.onStartDrawingClick());
+        document.getElementById('aircraft-creation-mode')
+            ?.addEventListener('change', () => this.updateCreationMode());
 
-        // Handle Start Drawing button (for map mode)
-        const startDrawingBtn = document.getElementById('start-aircraft-drawing');
-        if (startDrawingBtn) {
-            startDrawingBtn.addEventListener('click', () => {
-                this.onStartDrawingClick();
-            });
-        }
+        // Advisory, non-blocking warnings, refreshed as the user types.
+        const idInput = document.getElementById('aircraft-id-input');
+        idInput?.addEventListener('input', () => this.updateAircraftIdWarning());
+        idInput?.addEventListener('blur', () => this.updateAircraftIdWarning());
+        document.getElementById('aircraft-spd-input')
+            ?.addEventListener('input', () => this.updateSpeedWarning());
 
-        // Handle creation mode changes
-        const modeSelect = document.getElementById('aircraft-creation-mode') as HTMLSelectElement;
-        if (modeSelect) {
-            modeSelect.addEventListener('change', () => {
-                this.updateCreationMode();
-            });
-        }
-
-        // Real-time duplicate-ID warning (non-blocking: a duplicate CRE may
-        // be intentional, BlueSky answers it with its own error).
-        const idInput = document.getElementById('aircraft-id-input') as HTMLInputElement;
-        if (idInput) {
-            idInput.addEventListener('input', () => {
-                this.updateAircraftIdWarning();
-            });
-            idInput.addEventListener('blur', () => {
-                this.updateAircraftIdWarning();
-            });
-        }
-
-        // Set up the aircraft type autocomplete dropdown + openap warning
         this.setupAircraftTypeAutocomplete();
 
-        // Handle Enter key in input fields
-        const inputIds = [
-            'aircraft-id-input',
-            'aircraft-type-input',
-            'aircraft-lat-input',
-            'aircraft-lon-input',
-            'aircraft-hdg-input',
-            'aircraft-alt-input',
-            'aircraft-spd-input'
-        ];
-
-        inputIds.forEach(inputId => {
-            const input = document.getElementById(inputId);
-            if (input) {
-                input.addEventListener('keypress', (e) => {
-                    if (e instanceof KeyboardEvent && e.key === 'Enter') {
-                        this.onSubmitClick();
-                    }
-                });
-            }
+        INPUT_IDS.forEach(inputId => {
+            document.getElementById(inputId)?.addEventListener('keypress', (e) => {
+                if (e instanceof KeyboardEvent && e.key === 'Enter') {
+                    this.onSubmitClick();
+                }
+            });
         });
     }
 
     public showModal(): void {
-        const modal = modalManager.open('create-aircraft-modal');
-        if (modal) {
-            // Update creation mode UI
-            this.updateCreationMode();
+        if (!modalManager.open('create-aircraft-modal')) return;
 
-            // Update unit labels to match current display settings
-            this.updateUnitLabels();
+        this.updateCreationMode();
+        this.updateUnitLabels();
+        // The speed unit may have changed since the value was typed.
+        this.updateSpeedWarning();
 
-            logger.debug('AircraftCreationForm', 'Showing aircraft creation modal');
-        }
+        logger.debug('AircraftCreationForm', 'Showing aircraft creation modal');
     }
 
-    /**
-     * Update unit labels in the modal to match current display settings
-     */
+    /** Match the altitude/speed labels to the current display units. */
     private updateUnitLabels(): void {
-        const currentAltUnit = this.getCurrentAltitudeUnit();
-        const currentSpeedUnit = this.getCurrentSpeedUnit();
+        const altUnit = this.getCurrentAltitudeUnit();
+        const spdUnit = this.getCurrentSpeedUnit();
 
-        // Update altitude label and placeholder
         const altLabel = document.getElementById('aircraft-alt-label');
         const altInput = document.getElementById('aircraft-alt-input') as HTMLInputElement;
         if (altLabel && altInput) {
-            let unitLabel: string;
-            let placeholder: string;
-
-            switch (currentAltUnit) {
-                case 'm':
-                    unitLabel = 'Altitude (m)';
-                    placeholder = 'e.g. 3048';
-                    break;
-                case 'km':
-                    unitLabel = 'Altitude (km)';
-                    placeholder = 'e.g. 3.0';
-                    break;
-                case 'fl':
-                    unitLabel = 'Flight Level (FL)';
-                    placeholder = 'e.g. 100 (for FL100)';
-                    break;
-                case 'ft':
-                default:
-                    unitLabel = 'Altitude (ft)';
-                    placeholder = 'e.g. 10000';
-                    break;
-            }
-
-            altLabel.textContent = `${unitLabel}:`;
+            const { label, placeholder } = ALTITUDE_FIELD[altUnit] ?? ALTITUDE_FIELD.ft;
+            altLabel.textContent = `${label}:`;
             altInput.placeholder = placeholder;
         }
 
-        // Update speed label
-        const spdLabel = document.getElementById('aircraft-spd-label');
-        if (spdLabel) {
-            let spdUnitText = '';
-            switch (currentSpeedUnit) {
-                case 'm/s': spdUnitText = '(m/s)'; break;
-                case 'km/h': spdUnitText = '(km/h)'; break;
-                case 'mph': spdUnitText = '(mph)'; break;
-                case 'knots': spdUnitText = '(knots)'; break;
-            }
-            spdLabel.textContent = `Calibrated Airspeed ${spdUnitText}:`;
-        }
-
-        // Update help text
-        const altHelp = document.getElementById('aircraft-alt-help');
-        if (altHelp) {
-            altHelp.textContent = `Initial altitude in ${currentAltUnit}`;
-        }
-
-        const spdHelp = document.getElementById('aircraft-spd-help');
-        if (spdHelp) {
-            spdHelp.textContent = `Initial speed in ${currentSpeedUnit}`;
-        }
-
-        logger.debug('AircraftCreationForm', `Updated unit labels: altitude=${currentAltUnit}, speed=${currentSpeedUnit}`);
+        const setText = (id: string, text: string) => {
+            const element = document.getElementById(id);
+            if (element) element.textContent = text;
+        };
+        setText('aircraft-spd-label', `Calibrated Airspeed (${spdUnit}):`);
+        setText('aircraft-alt-help', `Initial altitude in ${altUnit}`);
+        setText('aircraft-spd-help', `Initial speed in ${spdUnit}`);
     }
 
     private closeModal(): void {
         modalManager.close('create-aircraft-modal');
 
-        // Clear form fields
-        const inputIds = [
-            'aircraft-id-input',
-            'aircraft-type-input',
-            'aircraft-lat-input',
-            'aircraft-lon-input',
-            'aircraft-hdg-input',
-            'aircraft-alt-input',
-            'aircraft-spd-input'
-        ];
-
-        inputIds.forEach(inputId => {
+        INPUT_IDS.forEach(inputId => {
             const input = document.getElementById(inputId) as HTMLInputElement;
             if (input) input.value = '';
         });
 
-        // Clear any pending warnings
-        this.hideAircraftIdWarning();
-
-        // Clear type dropdown + warning
+        this.setFieldWarning('aircraft-id-input', null);
+        this.setFieldWarning('aircraft-spd-input', null);
         this.typeDropdown?.hide();
         const typeWarning = document.getElementById('aircraft-type-warning');
         if (typeWarning) typeWarning.style.display = 'none';
 
-        // Reset to manual mode
         const modeSelect = document.getElementById('aircraft-creation-mode') as HTMLSelectElement;
         if (modeSelect) modeSelect.value = 'manual';
 
@@ -249,28 +173,18 @@ export class AircraftCreationForm {
         const mode = modeSelect?.value || 'manual';
         this.creationMode = mode as 'manual' | 'map';
 
-        const manualFields = document.getElementById('manual-position-fields');
-        const mapInstructions = document.getElementById('map-drawing-instruction');
-        const submitBtn = document.getElementById('create-aircraft-submit');
-        const startDrawingBtn = document.getElementById('start-aircraft-drawing');
-
-        if (mode === 'manual') {
-            if (manualFields) manualFields.style.display = 'block';
-            if (mapInstructions) mapInstructions.style.display = 'none';
-            if (submitBtn) submitBtn.style.display = 'inline-block';
-            if (startDrawingBtn) startDrawingBtn.style.display = 'none';
-        } else {
-            if (manualFields) manualFields.style.display = 'none';
-            if (mapInstructions) mapInstructions.style.display = 'block';
-            if (submitBtn) submitBtn.style.display = 'none';
-            if (startDrawingBtn) startDrawingBtn.style.display = 'inline-block';
-        }
+        const manual = mode === 'manual';
+        const show = (id: string, display: string | false) => {
+            const element = document.getElementById(id);
+            if (element) element.style.display = display || 'none';
+        };
+        show('manual-position-fields', manual && 'block');
+        show('create-aircraft-submit', manual && 'inline-block');
+        show('map-drawing-instruction', !manual && 'block');
+        show('start-aircraft-drawing', !manual && 'inline-block');
     }
 
-    /**
-     * Enter / primary-button action: whatever the visible submit button does
-     * in the current mode — Create Aircraft (manual) or Start Drawing (map).
-     */
+    /** Enter mirrors the visible button: Create Aircraft (manual) or Start Drawing (map). */
     private onSubmitClick(): void {
         if (this.creationMode === 'manual') {
             this.createAircraftManual();
@@ -280,10 +194,10 @@ export class AircraftCreationForm {
     }
 
     /**
-     * Read and validate the ID + type inputs (shared by manual and map mode).
-     * Alerts and returns null when a required field is missing.
+     * Read and validate the fields shared by manual and map mode. Alerts,
+     * focuses the offending field and returns null when one is invalid.
      */
-    private readIdAndType(): { id: string; actype: string } | null {
+    private readFormData(): AircraftCreationData | null {
         const idInput = document.getElementById('aircraft-id-input') as HTMLInputElement;
         const typeInput = document.getElementById('aircraft-type-input') as HTMLInputElement;
 
@@ -293,9 +207,6 @@ export class AircraftCreationForm {
             idInput?.focus();
             return null;
         }
-
-        // Duplicate-ID check is advisory only (non-blocking). Refresh the
-        // warning so it reflects the latest value, then continue.
         this.updateAircraftIdWarning();
 
         const actype = typeInput?.value.trim();
@@ -305,19 +216,25 @@ export class AircraftCreationForm {
             return null;
         }
 
-        return { id, actype };
+        // BlueSky accepts negative values and flies them: underground, or
+        // backwards at a negative airspeed.
+        const altDisplay = this.readNumericInput('aircraft-alt-input', 'Altitude', { min: 0 });
+        if (altDisplay === null) return null;
+        const spdDisplay = this.readNumericInput('aircraft-spd-input', 'Speed', { min: 0 });
+        if (spdDisplay === null) return null;
+
+        return {
+            id,
+            actype,
+            altDisplay,
+            altUnit: this.getCurrentAltitudeUnit(),
+            spdDisplay,
+            spdUnit: this.getCurrentSpeedUnit()
+        };
     }
 
-    /**
-     * Read a numeric input strictly (see parseNumericField). Alerts, focuses
-     * the field and returns null when the value is missing, non-numeric or
-     * out of range.
-     */
-    private readNumericInput(
-        inputId: string,
-        label: string,
-        range?: { min: number; max: number }
-    ): number | null {
+    /** Read a numeric input (see parseNumericField); alerts, focuses it and returns null when invalid. */
+    private readNumericInput(inputId: string, label: string, range?: NumericRange): number | null {
         const input = document.getElementById(inputId) as HTMLInputElement;
         const result = parseNumericField(input?.value ?? '', label, range);
         if (!result.ok) {
@@ -329,35 +246,13 @@ export class AircraftCreationForm {
     }
 
     private onStartDrawingClick(): void {
-        const common = this.readIdAndType();
-        if (!common) return;
+        const data = this.readFormData();
+        if (!data) return;
 
-        const altDisplay = this.readNumericInput('aircraft-alt-input', 'Altitude');
-        if (altDisplay === null) return;
-        const spdDisplay = this.readNumericInput('aircraft-spd-input', 'Speed');
-        if (spdDisplay === null) return;
-
-        const data: AircraftCreationData = {
-            ...common,
-            altDisplay,
-            altUnit: this.getCurrentAltitudeUnit(),
-            spdDisplay,
-            spdUnit: this.getCurrentSpeedUnit()
-        };
-
-        // Close modal (but don't stop drawing) and hand off to the map
-        // drawing state machine.
         this.closeModal();
         this.onStartDrawing(data);
-
-        logger.debug('AircraftCreationForm', 'Started aircraft drawing mode');
     }
 
-    /**
-     * Set up autocomplete dropdown + openap warning for the aircraft type input.
-     * Backed by the shared Dropdown<T> helper (same one Console uses for ACID
-     * and aircraft-type completions).
-     */
     private setupAircraftTypeAutocomplete(): void {
         const typeInput = document.getElementById('aircraft-type-input') as HTMLInputElement;
         const wrapper = typeInput?.closest('.actype-input-wrapper') as HTMLElement | null;
@@ -376,19 +271,14 @@ export class AircraftCreationForm {
             }
         });
 
-        // Filter + show dropdown and warning as user types
         typeInput.addEventListener('input', () => {
             this.updateAircraftTypeDropdown();
             this.updateAircraftTypeWarning();
         });
 
-        // Show all types on focus when the field is empty
-        typeInput.addEventListener('focus', () => {
-            this.updateAircraftTypeDropdown();
-        });
+        typeInput.addEventListener('focus', () => this.updateAircraftTypeDropdown());
 
-        // Keyboard navigation - must run on keydown so preventDefault here
-        // also cancels the Enter-as-submit keypress handler registered below.
+        // On keydown, so preventDefault also cancels the Enter-as-submit keypress.
         typeInput.addEventListener('keydown', (e: KeyboardEvent) => {
             if (this.typeDropdown?.handleKey(e.key)) {
                 e.preventDefault();
@@ -405,9 +295,6 @@ export class AircraftCreationForm {
         });
     }
 
-    /**
-     * Refresh the aircraft type dropdown with the current filter value
-     */
     private updateAircraftTypeDropdown(): void {
         const typeInput = document.getElementById('aircraft-type-input') as HTMLInputElement;
         if (!typeInput || !this.typeDropdown) return;
@@ -426,15 +313,9 @@ export class AircraftCreationForm {
     }
 
     /**
-     * Show a warning under the type input when the typed value is not part
-     * of the openap aircraft list. Never blocks submission - custom types
-     * are intentionally allowed.
-     *
-     * While the user is still typing (`settled` false) the warning stays
-     * hidden as long as the value can still complete to an openap type, so
-     * typing "A3" towards "A320" doesn't flash a false warning (mirrors the
-     * console's type autocomplete). Once the field settles (blur), any
-     * non-openap value warns.
+     * Advisory warning for a type outside the openap list (custom types are
+     * allowed). While typing (`settled` false) it stays hidden as long as the
+     * value can still complete to an openap type ("A3" towards "A320").
      */
     private updateAircraftTypeWarning(settled = false): void {
         const typeInput = document.getElementById('aircraft-type-input') as HTMLInputElement;
@@ -455,87 +336,76 @@ export class AircraftCreationForm {
         }
     }
 
-    /**
-     * Check if aircraft ID already exists
-     */
     private aircraftExists(aircraftId: string): boolean {
-        if (!window.app) {
-            logger.warn('AircraftCreationForm', 'App not available, cannot check aircraft existence');
-            return false;
-        }
+        const ids = window.app?.getState().aircraftData?.id;
+        if (!ids) return false;
 
-        const state = window.app.getState();
-        const aircraftData = state.aircraftData;
-
-        if (!aircraftData || !aircraftData.id) {
-            return false;
-        }
-
-        // Check if the ID exists in the current aircraft list (case-insensitive)
         const upperCaseId = aircraftId.toUpperCase();
-        return aircraftData.id.some(existingId => existingId.toUpperCase() === upperCaseId);
+        return ids.some(existingId => existingId.toUpperCase() === upperCaseId);
     }
 
     /**
-     * Refresh the duplicate-ID warning under the aircraft ID input.
-     * Non-blocking: this only shows/hides the warning, it never prevents
-     * submission.
+     * Refresh the duplicate-ID warning. Advisory only: a duplicate CRE may be
+     * intentional, and BlueSky answers it with its own error.
      */
     private updateAircraftIdWarning(): void {
         const idInput = document.getElementById('aircraft-id-input') as HTMLInputElement;
-        if (!idInput) return;
-
-        const id = idInput.value.trim();
-
-        if (!id || !this.aircraftExists(id)) {
-            this.hideAircraftIdWarning();
-            return;
-        }
-
-        this.showAircraftIdWarning(`Aircraft "${id.toUpperCase()}" already exists`);
+        const id = idInput?.value.trim();
+        this.setFieldWarning(
+            'aircraft-id-input',
+            id && this.aircraftExists(id) ? `Aircraft "${id.toUpperCase()}" already exists` : null
+        );
     }
 
     /**
-     * Show the duplicate-ID warning (orange, matches the openap type warning)
+     * Warn when BlueSky would read the entered speed as a Mach number (see
+     * machMisreadOfKnots). Advisory only: the threshold is a BlueSky setting
+     * (CASMACHTHR) that the server may have changed.
      */
-    private showAircraftIdWarning(message: string): void {
-        const idInput = document.getElementById('aircraft-id-input') as HTMLInputElement;
-        if (!idInput) return;
-
-        // Orange border to hint at a non-blocking warning
-        idInput.style.borderColor = '#ff9800';
-        idInput.style.borderWidth = '2px';
-
-        // Get or create the warning message element
-        let warningElement = document.getElementById('aircraft-id-warning');
-        if (!warningElement) {
-            warningElement = document.createElement('small');
-            warningElement.id = 'aircraft-id-warning';
-            warningElement.className = 'modal-field-warning';
-            // Insert right after the input field
-            idInput.parentElement?.insertBefore(warningElement, idInput.nextSibling);
-        }
-
-        warningElement.textContent = message;
-        warningElement.style.display = 'block';
+    private updateSpeedWarning(): void {
+        const input = document.getElementById('aircraft-spd-input') as HTMLInputElement;
+        const knots = Math.round(DataProcessor.speedToKnots(Number(input?.value), this.getCurrentSpeedUnit()));
+        const mach = machMisreadOfKnots(knots);
+        this.setFieldWarning(
+            'aircraft-spd-input',
+            mach === null
+                ? null
+                : `BlueSky reads ${knots} kt as Mach ${mach.toFixed(2)}: speeds under ` +
+                  `${MIN_CAS_KNOTS} kt are taken as a Mach number. Use 0 or at least ${MIN_CAS_KNOTS} kt.`
+        );
     }
 
-    private hideAircraftIdWarning(): void {
-        const idInput = document.getElementById('aircraft-id-input') as HTMLInputElement;
-        if (idInput) {
-            idInput.style.borderColor = '';
-            idInput.style.borderWidth = '';
-        }
+    /**
+     * Show (or with null, hide) an orange advisory warning under an input.
+     * The <small> element is created on first use, right after the input.
+     */
+    private setFieldWarning(inputId: string, message: string | null): void {
+        const input = document.getElementById(inputId) as HTMLInputElement;
+        if (!input) return;
 
-        const warningElement = document.getElementById('aircraft-id-warning');
-        if (warningElement) {
-            warningElement.style.display = 'none';
+        const warningId = inputId.replace(/-input$/, '-warning');
+        let warning = document.getElementById(warningId);
+
+        input.style.borderColor = message ? '#ff9800' : '';
+        input.style.borderWidth = message ? '2px' : '';
+
+        if (!message) {
+            if (warning) warning.style.display = 'none';
+            return;
         }
+        if (!warning) {
+            warning = document.createElement('small');
+            warning.id = warningId;
+            warning.className = 'modal-field-warning';
+            input.insertAdjacentElement('afterend', warning);
+        }
+        warning.textContent = message;
+        warning.style.display = 'block';
     }
 
     private createAircraftManual(): void {
-        const common = this.readIdAndType();
-        if (!common) return;
+        const data = this.readFormData();
+        if (!data) return;
 
         const latitude = this.readNumericInput('aircraft-lat-input', 'Latitude', { min: -90, max: 90 });
         if (latitude === null) return;
@@ -543,44 +413,8 @@ export class AircraftCreationForm {
         if (longitude === null) return;
         const heading = this.readNumericInput('aircraft-hdg-input', 'Heading', { min: 0, max: 360 });
         if (heading === null) return;
-        const altitudeDisplay = this.readNumericInput('aircraft-alt-input', 'Altitude');
-        if (altitudeDisplay === null) return;
-        const speedDisplay = this.readNumericInput('aircraft-spd-input', 'Speed');
-        if (speedDisplay === null) return;
 
-        const { id, actype: type } = common;
-
-        // Get current units and convert to BlueSky format (feet and knots)
-        const currentAltUnit = this.getCurrentAltitudeUnit();
-        const currentSpeedUnit = this.getCurrentSpeedUnit();
-        const altFeet = convertAltitudeToFeet(altitudeDisplay, currentAltUnit);
-        const speedKnots = convertSpeedToKnots(speedDisplay, currentSpeedUnit);
-
-        logger.debug('AircraftCreationForm', `Unit conversion: ${altitudeDisplay}${currentAltUnit} → ${altFeet}ft, ${speedDisplay}${currentSpeedUnit} → ${speedKnots}kts`);
-
-        // Generate CRE command
-        // Format: CRE acid,type,lat,lon,hdg,alt,spd
-        const command = `CRE ${id},${type},${latitude},${longitude},${heading},${altFeet},${speedKnots}`;
-
-        logger.info('AircraftCreationForm', 'Creating aircraft:', command);
-
-        // Send command to BlueSky
-        if (window.app) {
-            window.app.sendCommand(command);
-            logger.debug('AircraftCreationForm', 'Command sent to BlueSky');
-
-            // Display the command in the console
-            const consoleInstance = window.app.getConsole();
-            if (consoleInstance) {
-                consoleInstance.displaySentCommand(command);
-            } else {
-                logger.warn('AircraftCreationForm', 'Console instance is null');
-            }
-        } else {
-            logger.error('AircraftCreationForm', 'Cannot send command: app not available');
-        }
-
-        // Close modal
+        sendCreCommand(data, latitude, longitude, heading);
         this.closeModal();
     }
 }
