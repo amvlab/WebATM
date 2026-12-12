@@ -221,8 +221,10 @@ def test_explicit_host_overrides_proxy_and_env(monkeypatch):
     assert set(seen_hosts) == {"explicit"}
 
 
-def test_host_falls_back_to_env_when_proxy_has_none(monkeypatch):
-    monkeypatch.setenv("BLUESKY_SERVER_HOST", "envhost")
+@pytest.mark.parametrize("env, expected", [("envhost", "envhost"), ("", "localhost")])
+def test_host_falls_back_to_env_when_proxy_has_none(monkeypatch, env, expected):
+    """A blank BLUESKY_SERVER_HOST must not be dialled as an empty host."""
+    monkeypatch.setenv("BLUESKY_SERVER_HOST", env)
     proxy = FakeProxy(server_ip=None)
 
     auto_start.connect_proxy_when_ready(
@@ -232,7 +234,8 @@ def test_host_falls_back_to_env_when_proxy_has_none(monkeypatch):
         sleep=lambda _: None,
     )
 
-    assert proxy.start_client_hosts == ["envhost"]
+    assert proxy.start_client_hosts == [expected]
+    assert proxy.server_ip == expected
 
 
 def test_connect_failure_is_caught():

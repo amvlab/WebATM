@@ -102,6 +102,42 @@ class TestCreateConfiguredApp:
         finally:
             set_bluesky_proxy(None)
 
+    def test_blank_env_var_falls_back_to_localhost(self, monkeypatch):
+        """A blank host would be dialled as ``tcp://:11000`` and find no node."""
+        from WebATM.main import create_configured_app
+
+        monkeypatch.setenv("BLUESKY_SERVER_HOST", "")
+        app, _ = create_configured_app()
+        try:
+            assert app.bluesky_proxy.server_ip == "localhost"
+        finally:
+            set_bluesky_proxy(None)
+
+
+class TestWebBindAddress:
+    def test_defaults(self, monkeypatch):
+        from WebATM.main import web_bind_address
+
+        monkeypatch.delenv("WEB_HOST", raising=False)
+        monkeypatch.delenv("WEB_PORT", raising=False)
+        assert web_bind_address() == ("localhost", 8082)
+        assert web_bind_address("0.0.0.0", 9000) == ("0.0.0.0", 9000)
+
+    def test_env_vars_win(self, monkeypatch):
+        from WebATM.main import web_bind_address
+
+        monkeypatch.setenv("WEB_HOST", "0.0.0.0")
+        monkeypatch.setenv("WEB_PORT", " 9123 ")
+        assert web_bind_address() == ("0.0.0.0", 9123)
+
+    def test_blank_env_vars_use_the_defaults(self, monkeypatch):
+        """``WEB_PORT=`` crashed; ``WEB_HOST=`` bound every interface."""
+        from WebATM.main import web_bind_address
+
+        monkeypatch.setenv("WEB_HOST", "")
+        monkeypatch.setenv("WEB_PORT", "")
+        assert web_bind_address() == ("localhost", 8082)
+
 
 class TestWsgiEntryPoints:
     """The gunicorn entry scripts must build a configured app on import."""

@@ -350,3 +350,19 @@ class TestEmptySimData:
         first = empty_sim_data()
         first["simt"] = 99.0
         assert empty_sim_data()["simt"] == 0.0
+
+
+class TestEnvStr:
+    def test_unset_and_blank_use_default(self, monkeypatch):
+        from WebATM.utils import env_str
+
+        monkeypatch.delenv("WEBATM_TEST_VAR", raising=False)
+        assert env_str("WEBATM_TEST_VAR", "fallback") == "fallback"
+        monkeypatch.setenv("WEBATM_TEST_VAR", "  ")
+        assert env_str("WEBATM_TEST_VAR", "fallback") == "fallback"
+
+    def test_value_is_stripped(self, monkeypatch):
+        from WebATM.utils import env_str
+
+        monkeypatch.setenv("WEBATM_TEST_VAR", " host.example ")
+        assert env_str("WEBATM_TEST_VAR", "fallback") == "host.example"

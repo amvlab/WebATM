@@ -1,6 +1,7 @@
 """Utility functions for WebATM."""
 
 import math
+import os
 from time import gmtime, strftime
 
 import numpy as np
@@ -8,6 +9,21 @@ import numpy as np
 from .logger import get_logger
 
 logger = get_logger()
+
+
+def env_str(name, default):
+    """Read an environment variable, treating a blank value as unset.
+
+    Matches the ``${VAR:-default}`` used by the Docker entry points.
+
+    Args:
+        name (str): Environment variable name.
+        default (str): Value used when the variable is unset or blank.
+
+    Returns:
+        str: The stripped value, or ``default``.
+    """
+    return os.environ.get(name, "").strip() or default
 
 
 def _finite_list(arr):
