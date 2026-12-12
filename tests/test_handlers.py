@@ -64,6 +64,13 @@ class TestSiminfoHandler:
         on_siminfo_received(1.0, 0.05, 0.0, "utc", 2, 1, "RUNNING", sender_id=sender)
         assert proxy.tracked_nodes[sender.hex()]["status"] == "RUNNING"
 
+    def test_tracked_node_clock_does_not_wrap_after_a_day(self, proxy, fake_socketio):
+        # The node card must match the header clock, which never wraps.
+        sender = b"\x01\x02"
+        proxy.tracked_nodes[sender.hex()] = {"status": "init", "time": "00:00:00"}
+        on_siminfo_received(1.0, 0.05, 90020.0, "utc", 2, 1, "demo", sender_id=sender)
+        assert proxy.tracked_nodes[sender.hex()]["time"] == "25:00:20"
+
     def test_no_proxy_is_safe(self, fake_socketio):
         set_bluesky_proxy(None)
         # Should simply return without raising.
@@ -458,6 +465,49 @@ class TestStackReceivedHandler:
         on_stack_received("PAN EHAM")
         assert fake_socketio.count("stack_command") == 0
         assert proxy.last_successful_update == 42.0  # liveness untouched
+
+
+class TestStackActiveNodeFiltering:
+    """A background node's forwarded PAN/ZOOM must not move the map."""
+
+    ACTIVE = b"\xaa\xaa\xaa\xaa\x81"
+    OTHER = b"\xbb\xbb\xbb\xbb\x82"
+
+    def _activate(self, proxy, fake_client):
+        """Wire the proxy so _get_safe_active_node() resolves to ACTIVE."""
+        proxy.bluesky_client = fake_client
+        proxy.running = True
+        proxy.was_connected = True
+        fake_client.act_id = self.ACTIVE
+        proxy.tracked_nodes[self.ACTIVE.hex()] = {"status": "init", "time": "0"}
+
+    def test_active_node_command_is_forwarded(self, proxy, fake_client, fake_socketio):
+        self._activate(proxy, fake_client)
+        on_stack_received("PAN EHAM", sender_id=self.ACTIVE)
+        assert fake_socketio.last("stack_command")["command"] == "PAN EHAM"
+
+    def test_background_node_command_is_dropped(
+        self, proxy, fake_client, fake_socketio
+    ):
+        self._activate(proxy, fake_client)
+        on_stack_received("PAN KJFK; ZOOM 4", sender_id=self.OTHER)
+        assert fake_socketio.count("stack_command") == 0
+
+    def test_background_node_still_counts_as_liveness(self, proxy, fake_client):
+        self._activate(proxy, fake_client)
+        proxy.last_successful_update = 42.0
+        on_stack_received("PAN KJFK", sender_id=self.OTHER)
+        assert proxy.last_successful_update != 42.0
+
+    def test_unknown_sender_is_accepted(self, proxy, fake_client, fake_socketio):
+        self._activate(proxy, fake_client)
+        on_stack_received("PAN EHAM")
+        assert fake_socketio.count("stack_command") == 1
+
+    def test_accepted_while_active_node_unresolved(self, proxy, fake_socketio):
+        # Early in connection setup there is no active node yet.
+        on_stack_received("PAN EHAM", sender_id=self.OTHER)
+        assert fake_socketio.count("stack_command") == 1
 
 
 class TestResetHandler:

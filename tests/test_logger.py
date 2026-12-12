@@ -46,6 +46,18 @@ class TestFileNameFormatter:
         fmt.format(record)
         assert record.msg == "starting up"
 
+    def test_strip_ansi_removes_colour_codes(self):
+        # Werkzeug colours its request lines; a redirected log must not
+        # contain the raw escape sequences.
+        fmt = FileNameFormatter("%(message)s", strip_ansi=True)
+        record = self._record("/x.py", "\x1b[33mGET /nope 404\x1b[0m", name="werkzeug")
+        assert fmt.format(record) == "[Werkzeug] GET /nope 404"
+
+    def test_ansi_kept_by_default(self):
+        fmt = FileNameFormatter("%(message)s")
+        record = self._record("/x.py", "\x1b[1mbold\x1b[0m", name="werkzeug")
+        assert fmt.format(record) == "[Werkzeug] \x1b[1mbold\x1b[0m"
+
 
 class TestGetLogger:
     def test_returns_logger_instance(self):
@@ -94,6 +106,16 @@ class TestConfigureLogging:
             handler.flush()
         content = log_file.read_text()
         assert content.count("[") == 1
+        configure_logging(level=logging.INFO)
+
+    def test_file_output_has_no_ansi_codes(self, tmp_path):
+        log_file = tmp_path / "webatm.log"
+        configure_logging(level=logging.INFO, log_file=str(log_file))
+        root = logging.getLogger("WebATM")
+        root.info("\x1b[31m\x1b[1mred\x1b[0m")
+        for handler in root.handlers:
+            handler.flush()
+        assert "\x1b" not in log_file.read_text()
         configure_logging(level=logging.INFO)
 
     def test_level_change_applies_to_existing_loggers(self):

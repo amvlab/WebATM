@@ -21,6 +21,13 @@ from .bluesky_server_status import probe_bluesky_ports
 
 logger = get_logger()
 
+
+def _json_object() -> dict:
+    """Return the request's JSON body, or ``{}`` unless it is a JSON object."""
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
 # The file types managed by the /api/bluesky/ file routes. Directory types hold
 # many files under base_path/<directory>; "settings" is the single settings.cfg
 # file next to them. "output" is read-only: it is listable/browsable but not a
@@ -358,12 +365,9 @@ def register_basic_routes(app, session_manager):
             JSON with ``success`` and the echoed ``command``, or a 500 error
             payload on failure.
         """
-        try:
-            command = (request.get_json(silent=True) or {}).get("command", "")
-            success = current_app.bluesky_proxy.send_command(command)
-            return jsonify({"success": success, "command": command})
-        except Exception:
-            return jsonify({"error": "Failed to send command"}), 500
+        command = _json_object().get("command", "")
+        success = current_app.bluesky_proxy.send_command(command)
+        return jsonify({"success": success, "command": command})
 
     @app.route("/api/server/config", methods=["GET"])
     def get_server_config():
@@ -373,19 +377,13 @@ def register_basic_routes(app, session_manager):
             JSON with the proxy's ``server_ip`` and ``is_connected`` state,
             or a 500 error payload on failure.
         """
-        try:
-            return jsonify(
-                {
-                    "server_ip": getattr(
-                        current_app.bluesky_proxy, "server_ip", "localhost"
-                    ),
-                    "is_connected": getattr(
-                        current_app.bluesky_proxy, "is_connected", False
-                    ),
-                }
-            )
-        except Exception:
-            return jsonify({"error": "Failed to get server config"}), 500
+        proxy = current_app.bluesky_proxy
+        return jsonify(
+            {
+                "server_ip": getattr(proxy, "server_ip", "localhost"),
+                "is_connected": getattr(proxy, "is_connected", False),
+            }
+        )
 
     @app.route("/api/server/config", methods=["POST"])
     def update_server_config():
@@ -404,7 +402,7 @@ def register_basic_routes(app, session_manager):
             before the timeout.
         """
         try:
-            data = request.get_json(silent=True) or {}
+            data = _json_object()
             server_ip = data.get("server_ip", "localhost")
             if not isinstance(server_ip, str):
                 # Reject before any teardown: without this check a null/number
@@ -476,7 +474,7 @@ def register_basic_routes(app, session_manager):
                 500,
             )
         except Exception as e:
-            logger.info(f"Error updating server config: {e}")
+            logger.exception("Error updating server config")
             return (
                 jsonify(
                     {
@@ -520,7 +518,7 @@ def register_basic_routes(app, session_manager):
 
             return jsonify({"success": True, "message": "Disconnected from server"})
         except Exception as e:
-            logger.info(f"Error disconnecting from server: {e}")
+            logger.exception("Error disconnecting from server")
             return (
                 jsonify({"success": False, "error": f"Failed to disconnect: {str(e)}"}),
                 500,
@@ -616,7 +614,7 @@ def register_basic_routes(app, session_manager):
             return jsonify({"success": True, "models": models, "count": len(models)})
 
         except Exception as e:
-            logger.error(f"Error fetching aircraft models: {e}")
+            logger.exception("Error fetching aircraft models")
             return jsonify(
                 {
                     "success": False,
@@ -719,8 +717,8 @@ def register_basic_routes(app, session_manager):
             ]
             return jsonify({"success": True, "results": results})
 
-        except Exception as e:
-            logger.error(f"Error searching navdata: {e}")
+        except Exception:
+            logger.exception("Error searching navdata")
             return jsonify(
                 {"success": False, "error": "navdata search failed", "results": []}
             ), 500
@@ -815,8 +813,13 @@ def register_basic_routes(app, session_manager):
                     }
                 ), 403
 
-            data = request.get_json(silent=True) or {}
-            base_path = data.get("base_path", "").strip()
+            data = _json_object()
+            base_path = data.get("base_path", "")
+            if not isinstance(base_path, str):
+                return jsonify(
+                    {"success": False, "error": "base_path must be a string"}
+                ), 400
+            base_path = base_path.strip()
 
             if not base_path:
                 return jsonify(
@@ -866,7 +869,7 @@ def register_basic_routes(app, session_manager):
                 ), 500
 
         except Exception as e:
-            logger.error(f"Error configuring BlueSky base path: {e}")
+            logger.exception("Error configuring BlueSky base path")
             return jsonify(
                 {"success": False, "error": f"Failed to configure path: {str(e)}"}
             ), 500
@@ -905,7 +908,7 @@ def register_basic_routes(app, session_manager):
                 return jsonify({"success": False, "error": "No file provided"}), 400
 
             file = request.files["file"]
-            if file.filename == "":
+            if not file.filename:
                 return jsonify({"success": False, "error": "No file selected"}), 400
 
             config = FILE_TYPES[file_type]
@@ -981,7 +984,7 @@ def register_basic_routes(app, session_manager):
             )
 
         except Exception as e:
-            logger.error(f"Error uploading {file_type} file: {e}")
+            logger.exception(f"Error uploading {file_type} file")
             return jsonify(
                 {"success": False, "error": f"Failed to upload file: {str(e)}"}
             ), 500
@@ -1075,7 +1078,7 @@ def register_basic_routes(app, session_manager):
             )
 
         except Exception as e:
-            logger.error(f"Error browsing {file_type} directory: {e}")
+            logger.exception(f"Error browsing {file_type} directory")
             return jsonify(
                 {"success": False, "error": f"Failed to browse directory: {str(e)}"}
             ), 500
@@ -1146,7 +1149,7 @@ def register_basic_routes(app, session_manager):
             )
 
         except Exception as e:
-            logger.error(f"Error downloading output file: {e}")
+            logger.exception("Error downloading output file")
             return jsonify(
                 {"success": False, "error": f"Failed to download file: {str(e)}"}
             ), 500
@@ -1228,7 +1231,7 @@ def register_basic_routes(app, session_manager):
             )
 
         except Exception as e:
-            logger.error(f"Error reading output file content: {e}")
+            logger.exception("Error reading output file content")
             return jsonify(
                 {"success": False, "error": f"Failed to read file: {str(e)}"}
             ), 500
@@ -1295,7 +1298,7 @@ def register_basic_routes(app, session_manager):
             )
 
         except Exception as e:
-            logger.error(f"Error deleting {file_type} file: {e}")
+            logger.exception(f"Error deleting {file_type} file")
             return jsonify(
                 {"success": False, "error": f"Failed to delete file: {str(e)}"}
             ), 500
@@ -1330,7 +1333,7 @@ def register_basic_routes(app, session_manager):
             )
 
         except Exception as e:
-            logger.error(f"Error getting BlueSky file status: {e}")
+            logger.exception("Error getting BlueSky file status")
             return jsonify(
                 {"success": False, "error": f"Failed to get status: {str(e)}"}
             ), 500

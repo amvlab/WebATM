@@ -9,6 +9,9 @@
 | `BLUESKY_SERVER_HOST` | BlueSky server hostname/IP address | `localhost` |
 | `FLASK_ENV` | Set to `production` for production deployment | — |
 
+A blank value (`WEB_HOST=`, for example from an undefined `${VAR}` in a
+compose file) is treated as unset and falls back to the default.
+
 !!! warning "Binding for containers"
     `WEB_HOST` defaults to `localhost` for security. Production and Docker
     deployments must set `WEB_HOST=0.0.0.0` so the server is reachable from

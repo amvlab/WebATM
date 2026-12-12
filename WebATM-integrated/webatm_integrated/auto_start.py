@@ -19,6 +19,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 
 from WebATM.logger import get_logger
+from WebATM.utils import env_str
 
 logger = get_logger()
 
@@ -177,7 +178,7 @@ def connect_proxy_when_ready(
     host = (
         host
         or getattr(bluesky_proxy, "server_ip", None)
-        or os.environ.get("BLUESKY_SERVER_HOST", "localhost")
+        or env_str("BLUESKY_SERVER_HOST", "localhost")
     )
 
     if not _wait_for_ports(

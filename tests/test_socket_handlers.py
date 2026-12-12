@@ -156,7 +156,7 @@ class TestNodeEvents:
     def test_add_nodes_without_connection(self, sio):
         app, socketio, client = sio
         client.get_received()
-        # addnodes raises internally (no client) but the handler swallows it.
+        # addnodes raises RuntimeError (no client); the handler logs it.
         client.emit("add_nodes", {"count": 2})
         assert client.is_connected()
 
@@ -213,7 +213,7 @@ class TestNodeEvents:
 
     def test_set_active_node_without_network_client(self, sio):
         """A tracked node but no network client (disconnected) raises
-        RuntimeError inside actnode; the handler must swallow it."""
+        RuntimeError inside actnode; the handler must log it and carry on."""
         app, socketio, client = sio
         client.get_received()
         app.bluesky_proxy.tracked_nodes["abcd1234"] = {"node_id": b"\x01\x02"}
@@ -229,7 +229,7 @@ class TestNodeEvents:
 
     def test_del_node_without_network_client(self, sio):
         """A tracked node but no network client (disconnected) raises
-        RuntimeError inside delnode; the handler must swallow it."""
+        RuntimeError inside delnode; the handler must log it and carry on."""
         app, socketio, client = sio
         client.get_received()
         app.bluesky_proxy.tracked_nodes["abcd1234"] = {"node_id": b"\x01\x02"}
@@ -243,3 +243,100 @@ class TestNodeEvents:
         received = client.get_received()
         results = [p for p in received if p["name"] == "command_result"]
         assert results and results[0]["args"][0]["success"] is False
+
+
+class RecordingClient:
+    """Network-client stand-in that records the node calls it receives."""
+
+    def __init__(self):
+        self.calls = []
+
+    def addnodes(self, count, server_id=None):
+        self.calls.append(("addnodes", count, server_id))
+
+    def actnode(self, node_id):
+        self.calls.append(("actnode", node_id))
+
+    def delnode(self, node_id):
+        self.calls.append(("delnode", node_id))
+
+
+class TestMalformedPayloads:
+    """Payloads come from the browser, so any JSON value can arrive."""
+
+    @pytest.mark.parametrize("payload", ["ECHO hi", ["ECHO hi"], 7, True])
+    def test_command_with_non_object_payload(self, sio, payload):
+        app, socketio, client = sio
+        client.get_received()
+        client.emit("command", payload)
+        results = [p for p in client.get_received() if p["name"] == "command_result"]
+        assert results and results[0]["args"][0]["success"] is False
+
+    @pytest.mark.parametrize("event", ["set_active_node", "del_node"])
+    @pytest.mark.parametrize("payload", ["abcd1234", {"node_id": ["abcd1234"]}, 5])
+    def test_node_event_with_malformed_node_id(self, sio, caplog, event, payload):
+        app, socketio, client = sio
+        proxy = app.bluesky_proxy
+        proxy.bluesky_client = RecordingClient()
+        proxy.tracked_nodes["abcd1234"] = {"node_id": b"\x01\x02"}
+        client.emit(event, payload)
+        assert proxy.bluesky_client.calls == []
+        assert "Unhandled exception" not in caplog.text
+
+    @pytest.mark.parametrize(
+        "count", ["two", "2", 0, -1, 2.0, True, None, [1], 17, 10**6]
+    )
+    def test_add_nodes_rejects_invalid_count(self, sio, caplog, count):
+        """BlueSky's server loop runs ``range(count)`` unguarded and spawns a
+        process per node, so a bad count must never be forwarded."""
+        app, socketio, client = sio
+        proxy = app.bluesky_proxy
+        proxy.bluesky_client = RecordingClient()
+        client.emit("add_nodes", {"count": count})
+        assert proxy.bluesky_client.calls == []
+        assert "invalid count" in caplog.text
+
+    def test_add_nodes_defaults_to_one_node(self, sio):
+        app, socketio, client = sio
+        proxy = app.bluesky_proxy
+        proxy.bluesky_client = RecordingClient()
+        client.emit("add_nodes", None)
+        client.emit("add_nodes", {"count": 16, "server_id": ""})
+        assert proxy.bluesky_client.calls == [
+            ("addnodes", 1, None),
+            ("addnodes", 16, None),
+        ]
+
+    def test_add_nodes_rejects_non_string_server_id(self, sio):
+        app, socketio, client = sio
+        proxy = app.bluesky_proxy
+        proxy.bluesky_client = RecordingClient()
+        client.emit("add_nodes", {"count": 1, "server_id": ["deadbeef00"]})
+        assert proxy.bluesky_client.calls == []
+
+
+class TestErrorLogging:
+    def test_unexpected_handler_error_is_logged_with_traceback(self, sio, caplog):
+        """Without the catch-all the traceback only reached stderr through
+        the handler thread's excepthook, bypassing the WebATM log."""
+        app, socketio, client = sio
+
+        def boom():
+            raise ValueError("kaboom")
+
+        app.bluesky_proxy._emit_node_info = boom
+        client.emit("get_nodes")
+
+        records = [r for r in caplog.records if "get_nodes" in r.getMessage()]
+        assert len(records) == 1
+        assert records[0].levelname == "ERROR"
+        assert records[0].exc_info[0] is ValueError
+        assert client.is_connected()
+
+    def test_node_request_while_disconnected_warns_without_traceback(self, sio, caplog):
+        app, socketio, client = sio
+        client.emit("add_nodes", {"count": 1})
+        records = [r for r in caplog.records if "Cannot add nodes" in r.getMessage()]
+        assert len(records) == 1
+        assert records[0].levelname == "WARNING"
+        assert records[0].exc_info is None

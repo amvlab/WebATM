@@ -8,42 +8,23 @@ import numpy as np
 from WebATM.utils import (
     empty_sim_data,
     empty_traffic_data,
-    i2txt,
+    format_sim_time,
     id2str,
     make_json_serializable,
     safe_decode,
-    tim2txt,
 )
 
 
-class TestI2txt:
-    def test_pads_with_leading_zeros(self):
-        assert i2txt(5, 3) == "005"
+class TestFormatSimTime:
+    def test_zero_and_none(self):
+        assert format_sim_time(0) == format_sim_time(None) == "00:00:00"
 
-    def test_no_padding_when_already_wide(self):
-        assert i2txt(123, 3) == "123"
+    def test_fraction_is_truncated(self):
+        assert format_sim_time(3661.99) == "01:01:01"
 
-    def test_value_wider_than_width_is_not_truncated(self):
-        assert i2txt(12345, 3) == "12345"
-
-    def test_zero(self):
-        assert i2txt(0, 2) == "00"
-
-
-class TestTim2txt:
-    def test_zero_time(self):
-        assert tim2txt(0) == "00:00:00.00"
-
-    def test_hours_minutes_seconds_and_hundredths(self):
-        # 1h 1m 1.5s -> hundredths = 50
-        assert tim2txt(3661.5) == "01:01:01.50"
-
-    def test_hundredths_truncated_not_rounded(self):
-        # 0.999s -> int(0.999 * 100) == 99
-        assert tim2txt(0.999) == "00:00:00.99"
-
-    def test_returns_string(self):
-        assert isinstance(tim2txt(42.0), str)
+    def test_hours_keep_counting_past_one_day(self):
+        assert format_sim_time(25 * 3600 + 20) == "25:00:20"
+        assert format_sim_time(100 * 3600) == "100:00:00"
 
 
 class TestMakeJsonSerializable:
@@ -350,3 +331,19 @@ class TestEmptySimData:
         first = empty_sim_data()
         first["simt"] = 99.0
         assert empty_sim_data()["simt"] == 0.0
+
+
+class TestEnvStr:
+    def test_unset_and_blank_use_default(self, monkeypatch):
+        from WebATM.utils import env_str
+
+        monkeypatch.delenv("WEBATM_TEST_VAR", raising=False)
+        assert env_str("WEBATM_TEST_VAR", "fallback") == "fallback"
+        monkeypatch.setenv("WEBATM_TEST_VAR", "  ")
+        assert env_str("WEBATM_TEST_VAR", "fallback") == "fallback"
+
+    def test_value_is_stripped(self, monkeypatch):
+        from WebATM.utils import env_str
+
+        monkeypatch.setenv("WEBATM_TEST_VAR", " host.example ")
+        assert env_str("WEBATM_TEST_VAR", "fallback") == "host.example"

@@ -709,6 +709,9 @@ class BlueSkyClient:
                     self.context.action = self.context.Reset
                     self.context.sender_id = sender_id
                     self.subscriber.emit(topic, data, sender_id=sender_id)
+                elif topic == "STACK":
+                    # Per-node like RESET: the handler needs the header sender.
+                    self.subscriber.emit(topic, data, sender_id=sender_id)
                 else:
                     # Generic handling for other topics
                     if isinstance(data, dict):
