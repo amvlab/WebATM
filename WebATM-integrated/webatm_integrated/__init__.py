@@ -72,7 +72,8 @@ def register(app, socketio, *, session_manager=None, bluesky_proxy=None):
     register_integrated_routes(app, manager)
     register_integrated_socket_handlers(socketio, streamer)
 
-    # Reap the whole bluesky process group if the worker process exits.
+    # Reap the whole bluesky process group when the worker exits cleanly; the
+    # manager's watchdog covers exits that skip atexit (SIGKILL, a crash).
     atexit.register(manager.kill)
 
     # First boot only (see the docstring above): auto-start BlueSky and connect

@@ -14,6 +14,8 @@ imports into register()), so only `pytest` + the stdlib are required.
 """
 
 import os
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -149,6 +151,66 @@ def test_reader_keeps_draining_when_on_line_raises():
         manager.kill()
 
 
+def test_reader_keeps_draining_past_undecodable_output():
+    """A stray non-UTF-8 byte must not kill the reader: with nobody draining
+    the pipe the process blocks on its next write once the pipe fills."""
+    on_line, snapshot = _collector()
+    exit_codes: list[int] = []
+    src = (
+        "import sys\n"
+        "sys.stdout.buffer.write(b'bad \\xff byte\\n')\n"
+        "sys.stdout.flush()\n"
+        # More than a pipe buffer (64 KiB), so a dead reader would block us.
+        "for _ in range(2000): print('x' * 100, flush=True)\n"
+        "print('AFTER', flush=True)\n"
+    )
+    manager = BlueSkyProcessManager(
+        on_line=on_line, on_exit=exit_codes.append, cmd=[sys.executable, "-c", src]
+    )
+    try:
+        assert manager.start()["success"] is True
+        assert _wait_for(lambda: exit_codes == [0]), "process never finished"
+        captured = snapshot()
+        assert captured[0] == "bad \ufffd byte"
+        assert captured[-1] == "AFTER"
+    finally:
+        manager.kill()
+
+
+def test_children_are_reaped_when_the_server_dies_on_its_own():
+    """A server that dies alone (crash, OOM kill) must not leave its node
+    children running: stop()/kill() only act on a live server, and the nodes
+    hold the log pipe open so the exit would never be reported."""
+    on_line, snapshot = _collector()
+    exit_codes: list[int] = []
+    parent_src = (
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "print('CHILD', child.pid, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    manager = BlueSkyProcessManager(
+        on_line=on_line,
+        on_exit=exit_codes.append,
+        cmd=[sys.executable, "-c", parent_src],
+    )
+    try:
+        server_pid = manager.start()["pid"]
+        child_line = _wait_for(
+            lambda: next((ln for ln in snapshot() if ln.startswith("CHILD ")), None)
+        )
+        assert child_line, f"never saw CHILD line; captured={snapshot()}"
+        child_pid = int(child_line.split()[1])
+
+        os.kill(server_pid, signal.SIGKILL)  # the server only, not its group
+
+        assert _wait_for(lambda: not _pid_running(child_pid)), "child left orphaned"
+        assert _wait_for(lambda: exit_codes == [-signal.SIGKILL])
+        assert manager.status()["running"] is False
+    finally:
+        manager.kill()
+
+
 def test_a_failing_signal_does_not_strand_the_state_at_stopping(monkeypatch):
     """If killpg raises anything but ProcessLookupError, stop() must still leave
     a usable state: a stranded "stopping" makes every later start() wait 15s and
@@ -276,3 +338,73 @@ def test_status_and_restart():
     finally:
         manager.kill()
     assert _wait_for(lambda: manager.status()["running"] is False)
+
+
+def test_tree_is_reaped_when_the_owning_process_is_sigkilled():
+    """SIGKILL skips atexit, so the watchdog must reap the server and its nodes."""
+    parent_src = (
+        "import os, subprocess, sys, time\n"
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "print(os.getpid(), c.pid, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    host_src = (
+        "import sys, time\n"
+        "from webatm_integrated.process_manager import BlueSkyProcessManager\n"
+        "BlueSkyProcessManager(\n"
+        "    on_line=lambda line: print(line, flush=True),\n"
+        "    cmd=[sys.executable, '-c', sys.argv[1]],\n"
+        ").start()\n"
+        "time.sleep(60)\n"
+    )
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path))
+    host = subprocess.Popen(
+        [sys.executable, "-c", host_src, parent_src],
+        stdout=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    pids = []
+    try:
+        pids = [int(pid) for pid in host.stdout.readline().split()]
+        assert len(pids) == 2  # server, node
+        assert all(_pid_running(pid) for pid in pids)
+
+        host.send_signal(signal.SIGKILL)
+        host.wait()
+
+        assert _wait_for(lambda: not any(_pid_running(pid) for pid in pids)), (
+            f"BlueSky tree {pids} outlived its SIGKILLed owner"
+        )
+    finally:
+        host.kill()
+        host.stdout.close()
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def test_watchdog_is_dismissed_when_the_server_stops(monkeypatch):
+    """A normal stop leaves no helper behind, and the helper never fires late."""
+    watchdogs = []
+    real_start = pm._start_watchdog
+
+    def recording_start(pgid):
+        watchdogs.append(real_start(pgid))
+        return watchdogs[-1]
+
+    monkeypatch.setattr(pm, "_start_watchdog", recording_start)
+    manager = BlueSkyProcessManager(
+        cmd=[sys.executable, "-c", "import time; time.sleep(60)"]
+    )
+    manager.start()
+    (watchdog,) = watchdogs
+    assert watchdog.poll() is None
+
+    assert manager.stop()["status"] == "stopped"
+
+    # -SIGKILL: dismissed by the manager, not exited after firing at the group.
+    assert _wait_for(lambda: watchdog.poll() is not None)
+    assert watchdog.returncode == -9

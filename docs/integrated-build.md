@@ -16,6 +16,9 @@ package and the frontend behind a compile-time flag — and adds:
 - **Server lifecycle controls** — Start / Stop / Restart / Kill the BlueSky
   server from the web UI. Kill terminates the whole process group, so the
   server *and* all node child processes are reaped.
+  The same group is reaped when WebATM itself exits, even if its worker is
+  SIGKILLed (a small watchdog process notices the worker is gone), so a
+  relaunch never finds an old server still holding ports 11000/11001.
 - **Live "Server Log" tab** — streams the in-order stdout/stderr of the
   `bluesky --headless` process tree over the `server_log` Socket.IO event,
   next to the Echo / Output Log tabs.

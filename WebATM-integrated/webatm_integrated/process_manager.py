@@ -17,6 +17,7 @@ import logging
 import os
 import signal
 import subprocess
+import sys
 import threading
 from collections.abc import Callable
 
@@ -38,6 +39,37 @@ def _signal_group(pgid: int, sig: int) -> None:
         os.killpg(pgid, sig)
     except ProcessLookupError:
         pass
+
+
+# Blocks until its stdin reaches EOF (the WebATM process holding the other end
+# is gone), then kills the process group named in argv[1].
+_WATCHDOG_SRC = (
+    "import os, signal, sys\n"
+    "os.read(0, 1)\n"
+    "os.killpg(int(sys.argv[1]), signal.SIGKILL)\n"
+)
+
+
+def _start_watchdog(pgid: int) -> subprocess.Popen | None:
+    """Start a helper that kills process group ``pgid`` once this process dies.
+
+    Covers exits that skip atexit, e.g. gunicorn SIGKILLing a worker that
+    still has a browser connected at shutdown.
+
+    Returns:
+        subprocess.Popen | None: The helper, or None if it could not start.
+    """
+    try:
+        return subprocess.Popen(
+            [sys.executable, "-c", _WATCHDOG_SRC, str(pgid)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        logger.warning("Could not start the BlueSky watchdog", exc_info=True)
+        return None
 
 
 class BlueSkyProcessManager:
@@ -125,6 +157,9 @@ class BlueSkyProcessManager:
                     stdin=subprocess.DEVNULL,
                     bufsize=1,
                     text=True,
+                    # One undecodable byte must not kill the reader: nothing
+                    # would drain the pipe and BlueSky would block on it.
+                    errors="replace",
                     env=env,
                     start_new_session=True,  # own process group / session
                     close_fds=True,
@@ -139,9 +174,12 @@ class BlueSkyProcessManager:
                 }
             self._state = "running"
             proc = self._proc
+            # start_new_session made the server its own group leader.
+            watchdog = _start_watchdog(proc.pid)
 
-        # Launch the reader outside the lock.
-        self._spawn(self._read_loop, proc)
+        # Launch the reader and the orphan reaper outside the lock.
+        self._spawn(self._read_loop, proc, watchdog)
+        self._spawn(self._reap_orphans, proc)
         return {
             "success": True,
             "status": "running",
@@ -149,7 +187,9 @@ class BlueSkyProcessManager:
             "message": "BlueSky server started",
         }
 
-    def _read_loop(self, proc: subprocess.Popen) -> None:
+    def _read_loop(
+        self, proc: subprocess.Popen, watchdog: subprocess.Popen | None
+    ) -> None:
         """Stream merged stdout/stderr line by line until the process exits."""
         stream = proc.stdout
         try:
@@ -165,6 +205,11 @@ class BlueSkyProcessManager:
                             logger.exception("Log line callback failed")
         finally:
             return_code = proc.wait()
+            if watchdog is not None:
+                # Kill before the pipe closes: EOF is the watchdog's cue to
+                # fire, and by now the group id could belong to another process.
+                with watchdog:
+                    watchdog.kill()
             with self._lock:
                 # Only flip to stopped if this is still the current process
                 # (a restart may have already replaced it).
@@ -172,6 +217,17 @@ class BlueSkyProcessManager:
                     self._state = "stopped"
             if self._on_exit:
                 self._on_exit(return_code)
+
+    def _reap_orphans(self, proc: subprocess.Popen) -> None:
+        """Kill node children that outlive the server process.
+
+        A server that dies alone (crash, OOM kill) leaves its nodes beyond the
+        reach of stop()/kill(), holding the log pipe open so the reader never
+        sees the exit. SIGKILL, because a node whose server is gone hangs in
+        its SIGTERM handler. A clean shutdown waits for every node first.
+        """
+        proc.wait()
+        _signal_group(proc.pid, signal.SIGKILL)  # the server leads its group
 
     def stop(self, sig: int = signal.SIGTERM, escalate_after: float = 5.0) -> dict:
         """Signal the whole process group, escalating to SIGKILL if needed.
