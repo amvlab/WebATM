@@ -15,7 +15,7 @@ client subscription can never receive it. Run-state reaches clients via the
 import time
 
 from ...logger import get_logger
-from ...utils import id2str, make_json_serializable, tim2txt
+from ...utils import format_sim_time, id2str, make_json_serializable
 from ..perf import data_path_perf
 from ._base import active_proxy, is_active_node, shared_context
 
@@ -54,9 +54,8 @@ def on_siminfo_received(
     # Update per-node tracking for EVERY node so the Simulation Nodes panel
     # shows each node's own clock, regardless of which node is currently active.
     if sender_id_str and sender_id_str in proxy.tracked_nodes:
-        simt_str = tim2txt(simt)[:-3] if simt is not None else "00:00:00"
         proxy.tracked_nodes[sender_id_str].update(
-            {"status": scenname or "init", "time": simt_str}
+            {"status": scenname or "init", "time": format_sim_time(simt)}
         )
         # Wall-clock throttle: a sim-time cadence misbehaves when the sim is
         # paused or fast-forwarded.

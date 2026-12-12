@@ -64,6 +64,13 @@ class TestSiminfoHandler:
         on_siminfo_received(1.0, 0.05, 0.0, "utc", 2, 1, "RUNNING", sender_id=sender)
         assert proxy.tracked_nodes[sender.hex()]["status"] == "RUNNING"
 
+    def test_tracked_node_clock_does_not_wrap_after_a_day(self, proxy, fake_socketio):
+        # The node card must match the header clock, which never wraps.
+        sender = b"\x01\x02"
+        proxy.tracked_nodes[sender.hex()] = {"status": "init", "time": "00:00:00"}
+        on_siminfo_received(1.0, 0.05, 90020.0, "utc", 2, 1, "demo", sender_id=sender)
+        assert proxy.tracked_nodes[sender.hex()]["time"] == "25:00:20"
+
     def test_no_proxy_is_safe(self, fake_socketio):
         set_bluesky_proxy(None)
         # Should simply return without raising.

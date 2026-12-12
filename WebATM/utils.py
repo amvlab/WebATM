@@ -2,7 +2,6 @@
 
 import math
 import os
-from time import gmtime, strftime
 
 import numpy as np
 
@@ -210,26 +209,16 @@ def id2str(node_id):
     return str(node_id) if node_id is not None else None
 
 
-def i2txt(i, n):
-    """Convert an integer to a zero-padded string of fixed width.
+def format_sim_time(seconds):
+    """Format elapsed simulation time as ``HH:MM:SS``, never wrapping at 24 h.
+
+    Matches the header clock the browser derives from the same ``simt``.
 
     Args:
-        i (int): The integer to format.
-        n (int): The total width of the resulting string.
+        seconds (float | None): Elapsed simulation time; ``None`` reads as 0.
 
     Returns:
-        str: ``i`` rendered with leading zeros to exactly ``n`` characters.
+        str: Zero-padded hours, minutes and whole (truncated) seconds.
     """
-    return f"{i:0{n}d}"
-
-
-def tim2txt(t):
-    """Convert a time value in seconds to an ``HH:MM:SS.hh`` string.
-
-    Args:
-        t (float): Time in seconds (e.g. simulation time).
-
-    Returns:
-        str: The formatted time string with hundredths of a second.
-    """
-    return strftime("%H:%M:%S.", gmtime(t)) + i2txt(int((t - int(t)) * 100.0), 2)
+    minutes, secs = divmod(int(seconds or 0), 60)
+    return f"{minutes // 60:02d}:{minutes % 60:02d}:{secs:02d}"
