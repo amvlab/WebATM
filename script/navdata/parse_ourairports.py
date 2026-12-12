@@ -75,6 +75,11 @@ _M_PER_DEG_LAT = 111320.0
 _FT_TO_M = 0.3048
 # Fallback paved width when runways.csv has no width for a runway.
 _DEFAULT_RUNWAY_WIDTH_M = 30.0
+# runways.csv threshold coordinates are occasionally mistyped (e.g. a dropped
+# minus sign). Geometry longer than this, or more than _MAX_LENGTH_RATIO times
+# the runway's declared length, is not drawn.
+_MAX_RUNWAY_LENGTH_M = 20_000.0
+_MAX_LENGTH_RATIO = 5.0
 
 
 # OurAirports `type` -> importance rank (0-5). This is the sole airport
@@ -93,14 +98,11 @@ _OA_CLASS_RANK = {
 
 
 # --- airport declutter -> per-feature tippecanoe minzoom -----------------
-# Airport visibility is thinned at build time by baking a per-feature
-# tippecanoe ``minzoom`` into each airport point. This is the one tile mechanism
-# that behaves identically in both mapbox/tippecanoe and the felt fork: a
-# feature with an explicit ``minzoom`` is preserved at that zoom and above "even
-# if dot-dropping with -r would otherwise have dropped it". tippecanoe's own
-# point dropping is *geographic* (blind to importance) and would silently drop a
-# major hub like EHAM while keeping a minor neighbour, so we compute the
-# thinning ourselves here where rank is known.
+# Airport visibility is thinned at build time by baking a tippecanoe
+# ``minzoom`` into each airport point (see ``assign_airport_minzooms``).
+# tippecanoe's own point dropping is geographic, blind to importance, and
+# would drop a hub like EHAM while keeping a minor neighbour; an explicit
+# ``minzoom`` is honoured by both mapbox/tippecanoe and the felt fork.
 #
 # Per-rank floor zooms mirror AIRPORT_IMPORTANCE_BY_ZOOM in NavdataRenderer.ts -
 # keep the two in sync. An airport never appears below its rank's floor zoom.
@@ -182,30 +184,42 @@ def assign_airport_minzooms(
         f.pop("_sort", None)  # transient sort key, not part of the output
 
 
-def runway_polygon(rwy: Runway) -> list[list[list[float]]] | None:
-    """Build the paved-rectangle ring for a runway as GeoJSON [lon, lat].
-
-    Uses a local equirectangular approximation: offset each threshold
-    perpendicular to the runway by half the width. More than accurate enough
-    at runway scale (a few km), and avoids any geospatial dependency.
+def _runway_vector_m(
+    lat1: float, lon1: float, lat2: float, lon2: float
+) -> tuple[float, float, float]:
+    """Threshold-to-threshold vector in metres (east, north) plus metres per
+    degree of longitude, on a local equirectangular approximation.
     """
-    lat_mid = math.radians((rwy.lat1 + rwy.lat2) / 2.0)
-    m_per_deg_lon = _M_PER_DEG_LAT * math.cos(lat_mid)
-    if m_per_deg_lon == 0:  # at the poles; nothing sensible to draw
-        return None
+    m_per_deg_lon = _M_PER_DEG_LAT * math.cos(math.radians((lat1 + lat2) / 2.0))
+    return (lon2 - lon1) * m_per_deg_lon, (lat2 - lat1) * _M_PER_DEG_LAT, m_per_deg_lon
 
-    # Runway direction in metres (east, north).
-    dx = (rwy.lon2 - rwy.lon1) * m_per_deg_lon
-    dy = (rwy.lat2 - rwy.lat1) * _M_PER_DEG_LAT
+
+def plausible_runway_geometry(
+    lat1: float, lon1: float, lat2: float, lon2: float, declared_m: float
+) -> bool:
+    """Whether two thresholds can belong to one runway of ``declared_m`` metres
+    (0 = unknown); see ``_MAX_RUNWAY_LENGTH_M``.
+    """
+    dx, dy, _ = _runway_vector_m(lat1, lon1, lat2, lon2)
+    limit = _MAX_RUNWAY_LENGTH_M
+    if declared_m > 0:
+        limit = min(limit, declared_m * _MAX_LENGTH_RATIO)
+    return math.hypot(dx, dy) <= limit
+
+
+def runway_polygon(rwy: Runway) -> list[list[list[float]]] | None:
+    """Build the paved-rectangle ring for a runway as GeoJSON [lon, lat]:
+    each threshold offset perpendicular to the runway by half the width.
+    """
+    dx, dy, m_per_deg_lon = _runway_vector_m(rwy.lat1, rwy.lon1, rwy.lat2, rwy.lon2)
     length = math.hypot(dx, dy)
-    if length == 0:
+    if m_per_deg_lon == 0 or length == 0:  # at the poles, or a zero-length strip
         return None
 
-    # Perpendicular offset (rotate the unit direction 90 degrees), scaled to
-    # half the runway width, expressed in metres.
+    # Unit direction rotated 90 degrees, scaled to half the width (metres).
     half = rwy.width_m / 2.0
-    off_e = -dy / length * half  # eastward metres
-    off_n = dx / length * half  # northward metres
+    off_e = -dy / length * half
+    off_n = dx / length * half
 
     def corner(lat: float, lon: float, sign: float) -> list[float]:
         return [
@@ -229,9 +243,7 @@ def runway_label_rotation(rwy: Runway) -> float:
     Returned as a value for MapLibre's ``text-rotate`` with map-aligned
     rotation. Normalised to [-90, 90] so the label never renders upside down.
     """
-    lat_mid = math.radians((rwy.lat1 + rwy.lat2) / 2.0)
-    east = (rwy.lon2 - rwy.lon1) * math.cos(lat_mid)
-    north = rwy.lat2 - rwy.lat1
+    east, north, _ = _runway_vector_m(rwy.lat1, rwy.lon1, rwy.lat2, rwy.lon2)
     # Compass bearing (0 = north, clockwise), then -90 so text lies along the
     # strip rather than across it.
     bearing = math.degrees(math.atan2(east, north))
@@ -247,10 +259,10 @@ def parse_runways(path: Path) -> dict[str, dict]:
     """Read ``runways.csv`` into a per-airport map.
 
     Returns ``{airport_ident: {"runways": [Runway, ...], "longest_m": float}}``.
-    A runway only yields a polygon when both thresholds carry coordinates
-    (many small strips only have one end surveyed); its *length* still counts
-    towards the airport's longest-runway importance tie-break either way.
-    Closed runways (``closed`` = 1) are skipped.
+    A runway only yields a polygon when both thresholds carry plausible
+    coordinates (many small strips have one end surveyed; a few are mistyped);
+    its *length* still counts towards the airport's longest-runway importance
+    tie-break either way. Closed runways (``closed`` = 1) are skipped.
     """
     by_airport: dict[str, dict] = {}
     with path.open(encoding="utf-8", newline="") as fh:
@@ -260,15 +272,16 @@ def parse_runways(path: Path) -> dict[str, dict]:
                 continue
             entry = by_airport.setdefault(apt, {"runways": [], "longest_m": 0.0})
 
-            length_ft = _safe_float(row.get("length_ft"))
-            if length_ft:
-                entry["longest_m"] = max(entry["longest_m"], length_ft * _FT_TO_M)
+            length_m = (_safe_float(row.get("length_ft")) or 0.0) * _FT_TO_M
+            entry["longest_m"] = max(entry["longest_m"], length_m)
 
             lat1 = _safe_float(row.get("le_latitude_deg"))
             lon1 = _safe_float(row.get("le_longitude_deg"))
             lat2 = _safe_float(row.get("he_latitude_deg"))
             lon2 = _safe_float(row.get("he_longitude_deg"))
             if None in (lat1, lon1, lat2, lon2):
+                continue
+            if not plausible_runway_geometry(lat1, lon1, lat2, lon2, length_m):
                 continue
             width_ft = _safe_float(row.get("width_ft"))
             width_m = width_ft * _FT_TO_M if width_ft else _DEFAULT_RUNWAY_WIDTH_M
@@ -323,9 +336,7 @@ def parse_airports(
                 props["muni"] = muni
             feat = {
                 "type": "Feature",
-                # tippecanoe.minzoom is baked in later by assign_airport_minzooms
-                # (density-aware, rank-prioritised) so tippecanoe's geographic
-                # dot-dropping can't drop a major hub while keeping a minor one.
+                # tippecanoe.minzoom is baked in later by assign_airport_minzooms.
                 "geometry": {"type": "Point", "coordinates": [lon, lat]},
                 "properties": props,
             }
@@ -445,13 +456,7 @@ def write_airport_layers(
     # Density-aware, rank-prioritised reveal: bake tippecanoe.minzoom per airport
     # (this also strips the transient _sort key), then write the airports layer.
     assign_airport_minzooms(airport_features)
-    with fnames["airport"].open("w", encoding="utf-8") as fh:
-        fh.write('{"type":"FeatureCollection","features":[')
-        for i, feat in enumerate(airport_features):
-            if i:
-                fh.write(",")
-            json.dump(feat, fh, separators=(",", ":"))
-        fh.write("]}")
+    write_geojson(airport_features, fnames["airport"])
 
     return counts, point_features
 
@@ -505,21 +510,16 @@ def build_search_index(
             for feat in features:
                 props = feat["properties"]
                 lon, lat = feat["geometry"]["coordinates"]
-                name = props.get("name") or ""
-                score = props.get("score", 0)
-                rank = props.get("rank", 0)
-                iata = props.get("iata", "")
-                muni = props.get("muni", "")
                 yield (
                     props["kind"],
                     props["ident"],
-                    name,
+                    props.get("name") or "",
                     lat,
                     lon,
-                    score,
-                    rank,
-                    iata,
-                    muni,
+                    props.get("score", 0),
+                    props.get("rank", 0),
+                    props.get("iata", ""),
+                    props.get("muni", ""),
                 )
 
         airport_rows = list(rows(airports))

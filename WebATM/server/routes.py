@@ -10,6 +10,7 @@ import os
 import re
 import sqlite3
 import time
+import unicodedata
 from pathlib import Path
 
 from flask import current_app, jsonify, render_template, request, send_file
@@ -664,14 +665,12 @@ def register_basic_routes(app, session_manager):
                     }
                 ), 503
 
-            # Build a safe FTS5 prefix query: keep only alphanumeric tokens
-            # (this also strips any FTS syntax the user might type) and turn
-            # each into a quoted prefix term so "heath" matches "Heathrow"
-            # and "kse" matches "KSEA". The quotes keep uppercase tokens like
-            # OR/AND/NOT literal — unquoted they are FTS5 operators, so e.g.
-            # typing "ORD" would error at the "OR" keystroke. Multiple tokens
-            # are implicitly AND-ed.
-            tokens = re.findall(r"[A-Za-z0-9]+", query)
+            # Safe FTS5 prefix query: keep only word tokens (dropping any FTS
+            # syntax) and quote each as a prefix term, so "kse" matches "KSEA"
+            # and OR/AND/NOT stay literal. Tokens are implicitly AND-ed. NFC
+            # first: \w does not match combining marks, so a decomposed "ü"
+            # (macOS paste) would split "Zürich" into "Zu" + "rich".
+            tokens = re.findall(r"\w+", unicodedata.normalize("NFC", query))
             if not tokens:
                 return jsonify({"success": True, "results": []})
             match_expr = " ".join(f'"{t}"*' for t in tokens)

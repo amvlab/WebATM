@@ -495,6 +495,22 @@ class TestNavdataSearch:
                 "Seattle",
             ),
             ("waypoint", "NOTGA", "", 50.0, 5.0, 0.0, 0, "", ""),
+            ("airport", "LSZH", "Zürich Airport", 47.46, 8.55, 5.0, 5, "ZRH", "Zurich"),
+            (
+                "airport",
+                "LEMG",
+                "Málaga Airport",
+                36.67,
+                -4.50,
+                5.0,
+                5,
+                "AGP",
+                "Málaga",
+            ),
+            # Decoys for the old ASCII-only tokenizer, which split "Málaga"
+            # into the prefixes "M" + "laga" and "Zürich" into "Z" + "rich".
+            ("airport", "MX01", "Lagarto Airport", 20.0, -100.0, 3.0, 3, "", "Mérida"),
+            ("airport", "ZZ01", "Richfield Zone", 40.0, -100.0, 3.0, 3, "", ""),
         ]
         conn.executemany(
             "INSERT INTO navaids (kind, ident, name, lat, lon, score, rank, iata, muni) "
@@ -561,6 +577,32 @@ class TestNavdataSearch:
         body = resp.get_json()
         assert body["success"] is True
         assert [r["ident"] for r in body["results"]] == ["KORD"]
+
+    @pytest.mark.parametrize(
+        ("query", "expected"),
+        [
+            # An accented word is one token; FTS5 folds the diacritic, so it
+            # matches with or without the accent, in any case.
+            ("Zürich", ["LSZH"]),
+            ("zurich", ["LSZH"]),
+            ("ZÜR", ["LSZH"]),
+            ("Zu\u0308rich", ["LSZH"]),  # decomposed (NFD) u-umlaut
+            ("Málaga", ["LEMG"]),
+            ("Malaga", ["LEMG"]),
+        ],
+    )
+    def test_accented_query_matches_whole_word(
+        self, client, navdata_db, query, expected
+    ):
+        resp = client.get("/api/navdata/search", query_string={"q": query})
+        assert resp.status_code == 200
+        assert [r["ident"] for r in resp.get_json()["results"]] == expected
+
+    @pytest.mark.parametrize("query", ["_", "'\"", "東京", "ü*"])
+    def test_odd_queries_do_not_error(self, client, navdata_db, query):
+        resp = client.get("/api/navdata/search", query_string={"q": query})
+        assert resp.status_code == 200
+        assert resp.get_json()["success"] is True
 
     def test_kind_filter(self, client, navdata_db):
         resp = client.get("/api/navdata/search?q=NOT&kind=airport")
