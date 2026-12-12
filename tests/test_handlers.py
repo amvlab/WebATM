@@ -460,6 +460,49 @@ class TestStackReceivedHandler:
         assert proxy.last_successful_update == 42.0  # liveness untouched
 
 
+class TestStackActiveNodeFiltering:
+    """A background node's forwarded PAN/ZOOM must not move the map."""
+
+    ACTIVE = b"\xaa\xaa\xaa\xaa\x81"
+    OTHER = b"\xbb\xbb\xbb\xbb\x82"
+
+    def _activate(self, proxy, fake_client):
+        """Wire the proxy so _get_safe_active_node() resolves to ACTIVE."""
+        proxy.bluesky_client = fake_client
+        proxy.running = True
+        proxy.was_connected = True
+        fake_client.act_id = self.ACTIVE
+        proxy.tracked_nodes[self.ACTIVE.hex()] = {"status": "init", "time": "0"}
+
+    def test_active_node_command_is_forwarded(self, proxy, fake_client, fake_socketio):
+        self._activate(proxy, fake_client)
+        on_stack_received("PAN EHAM", sender_id=self.ACTIVE)
+        assert fake_socketio.last("stack_command")["command"] == "PAN EHAM"
+
+    def test_background_node_command_is_dropped(
+        self, proxy, fake_client, fake_socketio
+    ):
+        self._activate(proxy, fake_client)
+        on_stack_received("PAN KJFK; ZOOM 4", sender_id=self.OTHER)
+        assert fake_socketio.count("stack_command") == 0
+
+    def test_background_node_still_counts_as_liveness(self, proxy, fake_client):
+        self._activate(proxy, fake_client)
+        proxy.last_successful_update = 42.0
+        on_stack_received("PAN KJFK", sender_id=self.OTHER)
+        assert proxy.last_successful_update != 42.0
+
+    def test_unknown_sender_is_accepted(self, proxy, fake_client, fake_socketio):
+        self._activate(proxy, fake_client)
+        on_stack_received("PAN EHAM")
+        assert fake_socketio.count("stack_command") == 1
+
+    def test_accepted_while_active_node_unresolved(self, proxy, fake_socketio):
+        # Early in connection setup there is no active node yet.
+        on_stack_received("PAN EHAM", sender_id=self.OTHER)
+        assert fake_socketio.count("stack_command") == 1
+
+
 class TestResetHandler:
     def test_clears_shapes_and_emits(self, proxy, fake_socketio):
         sender_hex = b"NODE1".hex()

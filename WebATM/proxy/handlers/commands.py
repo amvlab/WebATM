@@ -1,21 +1,20 @@
 """Handle BlueSky stack-command events (STACK, STACKCMDS).
 
-STACKCMDS carries the server's command dictionary, which is cached on the
-proxy and forwarded to browsers as the ``cmddict`` Socket.IO event so the web
-console can validate and autocomplete commands. STACK carries command lines
-forwarded by the simulation — commands it did not recognize and assumes are
-GUI/client commands (typically PAN/ZOOM lines in scenario files). They are
-forwarded to browsers as ``stack_command`` events, where the frontend's
-CommandHandler executes the ones it implements (PAN, ZOOM, ...) exactly as if
-they had been typed into the console — matching BlueSky's own GUIs, which run
-forwarded commands through their client stack. Nothing is ever sent back to
-the server (that would loop: the simulation forwarded the line precisely
-because it cannot execute it).
+STACKCMDS carries a node's command dictionary, cached on the proxy and sent
+to browsers as ``cmddict`` so the web console can validate and autocomplete.
+STACK carries command lines the simulation did not recognize and forwards as
+GUI commands (typically PAN/ZOOM lines in scenario files); they go to
+browsers as ``stack_command`` events and are never sent back to the server,
+which would loop.
+
+Both are per-node, and browsers show the active node only, so messages from
+background nodes are dropped.
 """
 
 import time
 
 from ...logger import get_logger
+from ...utils import id2str
 from ._base import REPLACE_ACTIONS, active_proxy, is_active_node, shared_context
 
 logger = get_logger()
@@ -24,18 +23,14 @@ logger = get_logger()
 def on_stackcmds_received(data):
     """Process a BlueSky STACKCMDS event and emit ``cmddict`` to web clients.
 
-    BlueSky publishes STACKCMDS with replace semantics: each node answers a
-    REQUEST with a full Replace of *its own* command dictionary (plugins can
-    register extra commands per node). The console sends commands to the
-    active node, so only the active node's dictionary is accepted — a
-    background node's answer must not overwrite (or leak commands into) the
-    set the console validates against. A Replace action rebuilds the stored
-    dictionary; other actions merge. Other payload shapes are only logged.
+    Each node answers a REQUEST with a full Replace of its own dictionary
+    (plugins can register extra commands per node). A Replace action rebuilds
+    the stored dictionary; other actions merge.
 
     Args:
         data (dict | bytes | str): Unwrapped STACKCMDS shared-state payload; a
             dict is expected to contain a ``cmddict`` mapping of command names
-            to metadata.
+            to metadata. Other shapes are only logged.
     """
     proxy = active_proxy()
     if not proxy:
@@ -55,10 +50,8 @@ def on_stackcmds_received(data):
         logger.debug(f"STACKCMDS from background node {sender_id} ignored")
         return
 
-    # Publish by swapping in a fresh dict, never by mutating the published
-    # one: initial_data snapshots hold a reference to it and are JSON-encoded
-    # on other threads, so an in-place clear()+update() could be captured
-    # half-done (a browser connecting at that moment got an empty cmddict).
+    # Swap in a fresh dict rather than mutating the published one:
+    # initial_data snapshots hold a reference that other threads JSON-encode.
     if action in REPLACE_ACTIONS:
         proxy.cmddict = dict(cmddict)
     else:
@@ -72,22 +65,27 @@ def on_stackcmds_received(data):
             logger.error(f"Error emitting cmddict: {e}")
 
 
-def on_stack_received(data):
+def on_stack_received(data, sender_id=None):
     """Process a BlueSky STACK event carrying sim-forwarded command lines.
 
-    Normalizes the payload to individual command lines — BlueSky's
-    ``stack.forward()`` joins multiple commands into one semicolon-separated
-    string, and its reference client splits them back apart (``stack()`` in
-    ``bluesky.stack.stackbase``), so the same split happens here — and
-    forwards each non-empty line to browsers via ``_forward_to_browsers``.
+    Splits the payload into individual command lines — BlueSky's
+    ``stack.forward()`` joins several with semicolons — and forwards each
+    non-empty line to browsers. Lines from a background node are dropped, so
+    its scenario cannot pan or zoom the map of the node being viewed.
 
     Args:
         data (str | list | tuple): One command line (possibly
             semicolon-joined), or a sequence of such lines. Other types are
             logged and ignored.
+        sender_id (bytes | str | None): Node that forwarded the lines. When
+            it or the active node is unknown the lines are accepted.
     """
     proxy = active_proxy()
     if not proxy:
+        return
+
+    if not is_active_node(proxy, id2str(sender_id)):
+        logger.debug(f"STACK from background node ignored: {data}")
         return
 
     if isinstance(data, str):
@@ -110,10 +108,8 @@ def on_stack_received(data):
 def _forward_to_browsers(proxy, cmdline):
     """Emit one sim-forwarded command line to browsers as ``stack_command``.
 
-    The frontend executes the line through its CommandHandler (so PAN/ZOOM
-    lines from scenario files move the map, like they move BlueSky's own
-    GUIs) and reports unsupported commands itself. With no browser connected
-    there is nothing to act on the command, so it is only logged.
+    The frontend runs it through its CommandHandler as if it had been typed.
+    With no browser connected the line is only logged.
 
     Args:
         proxy (BlueSkyProxy): The active proxy.

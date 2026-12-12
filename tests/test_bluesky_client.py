@@ -410,6 +410,19 @@ class TestDataMessageDispatch:
         assert client.context.sender_id == b"NODE\x82"
         assert client.context.action == client.context.Reset
 
+    def test_stack_threads_sender_from_header(self):
+        client = BlueSkyClient()
+        received = []
+        client.subscriber.subscribe(
+            "STACK", lambda data, sender_id=None: received.append((data, sender_id))
+        )
+
+        client._process_data_message(
+            self._frame("STACK", "PAN EHAM;ZOOM 2", sender=b"NODE\x82")
+        )
+
+        assert received == [("PAN EHAM;ZOOM 2", b"NODE\x82")]
+
     def test_acdata_shared_state_unwraps_and_keeps_wire_action(self):
         # ACDATA arrives as [action, data]; the handler gets the unwrapped
         # dict and the context records the raw wire action and header sender.
