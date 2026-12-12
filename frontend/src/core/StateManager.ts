@@ -1,4 +1,4 @@
-import { AppState, SimInfo, AircraftData, ShapeDisplayOptions, ServerStatus, DisplayOptions, CommandDict, Shape, PolygonShape, PolylineShape, PolyData, PolylineData } from '../data/types';
+import { AppState, SimInfo, AircraftData, ServerStatus, DisplayOptions, CommandDict, Shape, PolygonShape, PolylineShape, PolyData, PolylineData } from '../data/types';
 import { AUTO_MODEL_SENTINEL } from '../data/aircraftCategories';
 import { ShapeStore, ShapeChangeListener, polyDataToShape, polylineDataToShape } from './ShapeStore';
 import { logger } from '../utils/Logger';
@@ -6,16 +6,26 @@ import { normalizeLongitude } from '../utils/geo';
 
 type StateListener<T> = (newValue: T, oldValue: T) => void;
 
+/** One aircraft's fields picked out of the parallel ACDATA arrays. */
+export interface AircraftSnapshot {
+    id: string;
+    lat: number;
+    lon: number;
+    alt: number;
+    tas: number;
+    actype: string;
+    trk: number;
+    vs: number;
+    inconf: boolean;
+    tcpamax: number;
+}
+
 export class StateManager {
     private state: AppState;
     // Listener sets are heterogeneous across keys; StateListener<never>
     // accepts any key-specific listener, and notifyListeners restores the
     // key-specific type before invoking.
     private listeners: Map<keyof AppState, Set<StateListener<never>>> = new Map();
-    private aircraftDrawingMode: boolean = false;
-    private aircraftDrawingPoints: [number, number][] = [];
-
-    // Shape storage - indexed by name for fast lookup
     private shapeStore = new ShapeStore();
 
     constructor() {
@@ -25,32 +35,21 @@ export class StateManager {
             aircraftTrailHistory: null,
             selectedAircraft: null,
             activeNode: null,
-            shapeOptions: {
-                showShapes: true,
-                showShapeFill: false,
-                showShapeLines: true,
-                showShapeLabels: false
-            },
             serverStatus: 'unknown',
             cmddict: null,
             aircraftModelOverrides: {},
             aircraftScaleOverrides: {},
             displayOptions: {
-                // Text sizes - defaults
-                headerFontSize: 20,   // Header text size
+                headerFontSize: 20,
                 consoleFontSize: 11,  // Applies to both console and echo
-                panelFontSize: 11,    // Panel text size
-                // Speed display
+                panelFontSize: 11,
                 speedType: 'tas',
-                // Units - defaults
                 speedUnit: 'knots',
                 altitudeUnit: 'fl',
                 verticalSpeedUnit: 'ft/min',
-                // Collapsible sections
                 sizesVisible: false,
                 colorsVisible: false,
                 unitsVisible: false,
-                // Color customization - defaults matching current hard-coded colors
                 aircraftIconColor: '#00ff00',
                 aircraftLabelColor: '#0066cc',
                 aircraftSelectedColor: '#ff6600',
@@ -64,7 +63,6 @@ export class StateManager {
                 shapeFillColor: '#ff00ff',
                 shapeLinesColor: '#ff00ff',
                 shapeLabelsColor: '#ff00ff',
-                // Future map options - defaults from JS
                 showAircraft: true,
                 showAircraftLabels: true,
                 showAircraftId: true,
@@ -81,8 +79,7 @@ export class StateManager {
                 showShapeFill: true,
                 showShapeLines: true,
                 showShapeLabels: true,
-                // Navigation data overlay - airports on by default, waypoint
-                // labels off (there are far too many to label at once).
+                // Waypoint labels off: there are far too many to label at once.
                 showAirports: true,
                 showAirportIcons: true,
                 showAirportLabels: true,
@@ -95,7 +92,6 @@ export class StateManager {
                 showRunwayLabels: true,
                 showPavement: true,
                 snapToNavaids: true,
-                // Search bar is visible by default.
                 showSearchBar: true,
                 airportColor: '#4da3ff',
                 heliportColor: '#e0823c',
@@ -107,14 +103,12 @@ export class StateManager {
                 aircraftIconSize: 0.8,
                 mapLabelsTextSize: 12,
                 aircraftShape: 'chevron',
-                // Rendering mode - deprecated, kept for backwards compatibility
-                renderMode: '2d',
-                // 3D overlay toggle - 2D is always active
-                show3DOverlay: false,
+                renderMode: '2d', // deprecated, kept for backwards compatibility
+                show3DOverlay: false, // 2D is always active
                 aircraft3DModelQuality: 'medium',
                 aircraft3DScale: 2.0,
-                selectedAircraftModel: AUTO_MODEL_SENTINEL, // per-type category-based model selection by default
-                threeDVisible: false // 3D section collapsed by default
+                selectedAircraftModel: AUTO_MODEL_SENTINEL,
+                threeDVisible: false
             }
         };
     }
@@ -175,19 +169,12 @@ export class StateManager {
         this.updateState('simInfo', simInfo);
     }
 
-    /**
-     * Get the per-aircraft 3D model override for an aircraft, or null
-     * if no override is set.
-     */
+    /** Per-aircraft 3D model override, or null if none is set. */
     getAircraftModelOverride(acid: string): string | null {
         return this.state.aircraftModelOverrides[acid] ?? null;
     }
 
-    /**
-     * Set or clear the per-aircraft 3D model override. Passing null
-     * removes any existing override. Notifies listeners of
-     * `aircraftModelOverrides` on change.
-     */
+    /** Set the per-aircraft 3D model override; null clears it. */
     setAircraftModelOverride(acid: string, modelFile: string | null): void {
         const current = this.state.aircraftModelOverrides;
         const existing = current[acid] ?? null;
@@ -202,20 +189,13 @@ export class StateManager {
         this.updateState('aircraftModelOverrides', next);
     }
 
-    /**
-     * Get the per-aircraft 3D scale override for an aircraft, or null
-     * if no override is set.
-     */
+    /** Per-aircraft 3D scale override, or null if none is set. */
     getAircraftScaleOverride(acid: string): number | null {
         const value = this.state.aircraftScaleOverrides[acid];
         return typeof value === 'number' ? value : null;
     }
 
-    /**
-     * Set or clear the per-aircraft 3D scale override. Passing null
-     * removes any existing override. Notifies listeners of
-     * `aircraftScaleOverrides` on change.
-     */
+    /** Set the per-aircraft 3D scale override; null clears it. */
     setAircraftScaleOverride(acid: string, scale: number | null): void {
         const current = this.state.aircraftScaleOverrides;
         const existing = typeof current[acid] === 'number' ? current[acid] : null;
@@ -248,21 +228,14 @@ export class StateManager {
     setActiveNode(nodeId: string | null): void {
         const oldNodeId = this.state.activeNode;
 
-        // Only clear shapes when switching between actual nodes
-        // Don't clear when going from null (initial state) to first node
+        // Shapes belong to a node, so clear them on a switch — but not on
+        // the first null -> node set, which would drop the initial shapes.
         if (oldNodeId !== nodeId && oldNodeId !== null) {
             logger.info('StateManager', `Switching from node "${oldNodeId}" to "${nodeId}" - clearing shapes`);
             this.clearAllShapes();
-        } else if (oldNodeId === null && nodeId !== null) {
-            logger.debug('StateManager', `Initial node set to "${nodeId}" - preserving shapes`);
         }
 
         this.updateState('activeNode', nodeId);
-    }
-
-    updateShapeOptions(options: Partial<ShapeDisplayOptions>): void {
-        const newShapeOptions = { ...this.state.shapeOptions, ...options };
-        this.updateState('shapeOptions', newShapeOptions);
     }
 
     updateServerStatus(status: ServerStatus): void {
@@ -316,101 +289,22 @@ export class StateManager {
         if (!simInfo) {
             return { state: 'UNKNOWN', speed: 0, time: 0 };
         }
-        
+
+        // Index = BlueSky's sim state constant (bs.INIT, HOLD, OP, END).
         const stateNames = ['INIT', 'HOLD', 'OP', 'END'];
-        const stateName = stateNames[simInfo.state] || 'UNKNOWN';
-        
+
         return {
-            state: stateName,
+            state: stateNames[simInfo.state] || 'UNKNOWN',
             speed: simInfo.speed,
             time: simInfo.simt
         };
-    }
-
-    setAircraftDrawingMode(enabled: boolean): void {
-        const oldValue = this.aircraftDrawingMode;
-        this.aircraftDrawingMode = enabled;
-        if (enabled !== oldValue) {
-            if (!enabled) {
-                this.aircraftDrawingPoints = [];
-            }
-        }
-    }
-
-    isAircraftDrawingMode(): boolean {
-        return this.aircraftDrawingMode;
-    }
-
-    addAircraftDrawingPoint(point: [number, number]): void {
-        if (this.aircraftDrawingMode) {
-            this.aircraftDrawingPoints.push(point);
-        }
-    }
-
-    getAircraftDrawingPoints(): readonly [number, number][] {
-        return [...this.aircraftDrawingPoints];
-    }
-
-    clearAircraftDrawingPoints(): void {
-        this.aircraftDrawingPoints = [];
     }
 
     getSimulationTime(): number {
         return this.state.simInfo?.simt || 0;
     }
 
-    getSimulationSpeed(): number {
-        return this.state.simInfo?.speed || 1;
-    }
-
-    getAircraftCount(): number {
-        return this.state.simInfo?.ntraf || 0;
-    }
-
-    getSelectedAircraftData(): {
-        id: string;
-        lat: number;
-        lon: number;
-        alt: number;
-        tas: number;
-        actype: string;
-        trk: number;
-        vs: number;
-        inconf: boolean;
-        tcpamax: number;
-    } | null {
-        const { selectedAircraft, aircraftData } = this.state;
-        if (!selectedAircraft || !aircraftData) return null;
-
-        const index = aircraftData.id.indexOf(selectedAircraft);
-        if (index === -1) return null;
-
-        return {
-            id: selectedAircraft,
-            lat: aircraftData.lat[index],
-            lon: aircraftData.lon[index],
-            alt: aircraftData.alt[index],
-            tas: aircraftData.tas[index],
-            actype: aircraftData.actype && aircraftData.actype[index] ? aircraftData.actype[index] : '',
-            trk: aircraftData.trk[index],
-            vs: aircraftData.vs[index],
-            inconf: aircraftData.inconf[index],
-            tcpamax: aircraftData.tcpamax[index]
-        };
-    }
-
-    getAircraftById(aircraftId: string): {
-        id: string;
-        lat: number;
-        lon: number;
-        alt: number;
-        tas: number;
-        actype: string;
-        trk: number;
-        vs: number;
-        inconf: boolean;
-        tcpamax: number;
-    } | null {
+    getAircraftById(aircraftId: string): AircraftSnapshot | null {
         const { aircraftData } = this.state;
         if (!aircraftData) return null;
 
@@ -423,7 +317,7 @@ export class StateManager {
             lon: aircraftData.lon[index],
             alt: aircraftData.alt[index],
             tas: aircraftData.tas[index],
-            actype: aircraftData.actype && aircraftData.actype[index] ? aircraftData.actype[index] : '',
+            actype: aircraftData.actype?.[index] || '',
             trk: aircraftData.trk[index],
             vs: aircraftData.vs[index],
             inconf: aircraftData.inconf[index],
@@ -432,52 +326,27 @@ export class StateManager {
     }
 
     reset(): void {
-        const oldState = { ...this.state };
+        const oldState = this.state;
 
-        // IMPORTANT: Server status is tracked independently of BlueSky connection
-        // state (which now lives solely in ConnectionStatusService) and is
-        // preserved here for the same reason: RESET only resets the simulation,
-        // it does not affect server/connection state.
-        const preservedServerStatus = this.state.serverStatus;
-        const preservedShapeOptions = { ...this.state.shapeOptions };
-        const preservedDisplayOptions = { ...this.state.displayOptions };
-        const preservedCmddict = this.state.cmddict;
-
+        // RESET only resets the simulation: server status, user display
+        // preferences and the command dictionary are kept.
         this.state = {
-            serverStatus: preservedServerStatus,
-
-            // Reset simulation state
+            ...oldState,
             simInfo: null,
             aircraftData: null,
             aircraftTrailHistory: null,
             selectedAircraft: null,
             activeNode: null,
-
-            // Preserve options (don't reset user preferences!)
-            shapeOptions: preservedShapeOptions,
-            displayOptions: preservedDisplayOptions,
-            cmddict: preservedCmddict,
-
-            // Clear per-aircraft overrides when the simulation resets —
-            // the old aircraft IDs are no longer meaningful.
+            // Keyed by aircraft ID, which means nothing after a reset.
             aircraftModelOverrides: {},
             aircraftScaleOverrides: {},
         };
-        this.aircraftDrawingMode = false;
-        this.aircraftDrawingPoints = [];
 
-        // Clear all shapes on reset (shapes belong to simulation, not preserved)
         this.clearAllShapes();
 
-        // Only notify listeners for fields that actually changed
-        Object.keys(oldState).forEach(key => {
-            const stateKey = key as keyof AppState;
-            const oldValue = oldState[stateKey];
-            const newValue = this.state[stateKey];
-
-            // Only notify if the value actually changed
-            if (oldValue !== newValue) {
-                this.notifyListeners(stateKey, newValue, oldValue);
+        (Object.keys(oldState) as Array<keyof AppState>).forEach(key => {
+            if (oldState[key] !== this.state[key]) {
+                this.notifyListeners(key, this.state[key], oldState[key]);
             }
         });
     }

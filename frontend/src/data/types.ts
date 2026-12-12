@@ -264,13 +264,6 @@ export interface RectangleShape extends BaseShape {
  */
 export type Shape = PolygonShape | PolylineShape | CircleShape | RectangleShape;
 
-export interface ShapeDisplayOptions {
-  showShapes: boolean;
-  showShapeFill: boolean;
-  showShapeLines: boolean;
-  showShapeLabels: boolean;
-}
-
 //   Application State Types
 
 export interface AppState {
@@ -280,7 +273,6 @@ export interface AppState {
   aircraftTrailHistory: AircraftTrailHistory | null;
   selectedAircraft: string | null;
   activeNode: string | null;
-  shapeOptions: ShapeDisplayOptions;
   serverStatus: ServerStatus;
   displayOptions: DisplayOptions;
   cmddict: CommandDict | null;
