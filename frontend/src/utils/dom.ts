@@ -67,6 +67,19 @@ export function isVisible(element: HTMLElement | null): boolean {
 }
 
 /**
+ * True if a scrollable pane is at (or within `thresholdPx` of) its bottom.
+ * Streaming panes use this to follow new output only while the user is
+ * already reading the tail, so scrolling up to read isn't undone.
+ */
+export function isNearBottom(element: HTMLElement, thresholdPx = 40): boolean {
+    return element.scrollHeight - element.scrollTop - element.clientHeight < thresholdPx;
+}
+
+export function scrollToBottom(element: HTMLElement): void {
+    element.scrollTop = element.scrollHeight;
+}
+
+/**
  * Null-safe form-control setters. Each looks up the element by id and applies
  * the value if present. Used to collapse the repetitive
  *   const x = document.getElementById('id') as HTMLXElement;

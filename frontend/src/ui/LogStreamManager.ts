@@ -1,5 +1,6 @@
 import { logger } from '../utils/Logger';
-import { onDOMReady } from '../utils/dom';
+import { onDOMReady, isNearBottom, scrollToBottom } from '../utils/dom';
+import { echoManager } from './EchoManager';
 
 interface StreamContentResponse {
     success: boolean;
@@ -11,10 +12,6 @@ interface StreamContentResponse {
 }
 
 export class LogStreamManager {
-    // Same stick-to-bottom threshold as the integrated Server Log tab
-    // (ServerLogStreamManager.isNearBottom).
-    private static readonly AUTOSCROLL_THRESHOLD_PX = 40;
-
     private logStreamOutput: HTMLElement | null = null;
     private echoOutput: HTMLElement | null = null;
     private outputLogContainer: HTMLElement | null = null;
@@ -247,7 +244,7 @@ export class LogStreamManager {
         // user is already at (or near) the bottom, so scrolling up to read
         // or jumping to a search match isn't yanked back down by the next
         // poll. A replace is fresh content — always land on its tail.
-        const stick = replace || this.isNearBottom();
+        const stick = replace || isNearBottom(this.logStreamOutput);
 
         if (replace) {
             this.logStreamOutput.innerHTML = '';
@@ -281,16 +278,7 @@ export class LogStreamManager {
         this.logStreamOutput.appendChild(fragment);
         this.limitLines();
         if (this.searchTerm) this.syncSearchWithStream(appended);
-        if (stick) {
-            this.logStreamOutput.scrollTop = this.logStreamOutput.scrollHeight;
-        }
-    }
-
-    private isNearBottom(): boolean {
-        const out = this.logStreamOutput;
-        if (!out) return true;
-        return out.scrollHeight - out.scrollTop - out.clientHeight
-            < LogStreamManager.AUTOSCROLL_THRESHOLD_PX;
+        if (stick) scrollToBottom(this.logStreamOutput);
     }
 
     /**
@@ -444,7 +432,7 @@ export class LogStreamManager {
             this.logStreamOutput.style.display = '';
             // Lines polled in while the pane was hidden (where scrollHeight is
             // 0, so stick-to-bottom couldn't track them): show the newest now.
-            this.logStreamOutput.scrollTop = this.logStreamOutput.scrollHeight;
+            scrollToBottom(this.logStreamOutput);
         }
         if (this.createLogBtn) this.createLogBtn.style.display = 'none';
         if (this.refreshBtn) this.refreshBtn.style.display = 'none';
@@ -478,6 +466,7 @@ export class LogStreamManager {
 
     public switchToEchoView(): void {
         if (this.echoOutput) this.echoOutput.style.display = '';
+        echoManager.onShown();
         if (this.outputLogContainer) this.outputLogContainer.style.display = 'none';
         if (this.echoTabBtn) this.echoTabBtn.classList.add('active');
         if (this.logStreamTabBtn) this.logStreamTabBtn.classList.remove('active');

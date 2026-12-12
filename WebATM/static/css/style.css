@@ -1624,6 +1624,9 @@ html.wa-open-threeD-controls #threeD-controls {
 
 .echo-text {
     font-weight: normal;
+    /* BlueSky replies (POS, usage text) are multi-line with aligned columns */
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
 
 .echo-info {
@@ -1653,11 +1656,6 @@ html.wa-open-threeD-controls #threeD-controls {
 
 .echo-line a:hover {
     color: var(--accent-primary-bright);
-}
-
-.echo-line div {
-    white-space: pre-wrap;
-    word-wrap: break-word;
 }
 
 .console-input-container {
