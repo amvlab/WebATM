@@ -16,6 +16,7 @@ import { BasePanel } from '../BasePanel';
 import { NodeInfo, NodeData } from '../../../data/types';
 import { SocketManager } from '../../../core/SocketManager';
 import { logger } from '../../../utils/Logger';
+import type { Socket } from 'socket.io-client';
 
 /** Cached element references for one rendered node item, keyed by node ID. */
 interface NodeItemRefs {
@@ -337,22 +338,14 @@ export class SimulationNodesPanel extends BasePanel {
      * Switch to a different node
      */
     private switchNode(nodeId: string): void {
-        if (!nodeId || !this.socketManager) {
-            return;
-        }
-
         // Clicking the node that is already (or about to become) active is a
-        // no-op: don't re-emit the switch or spam the console with
-        // "Switching to node" messages.
-        if (nodeId === (this.pendingSwitch?.nodeId ?? this.nodeData?.active_node)) {
+        // no-op: don't re-emit the switch or spam the console.
+        if (!nodeId || nodeId === (this.pendingSwitch?.nodeId ?? this.nodeData?.active_node)) {
             return;
         }
 
-        const socket = this.socketManager.getSocket();
-        if (!socket || !socket.connected) {
-            logger.warn('SimulationNodesPanel', 'Cannot switch node: not connected');
-            return;
-        }
+        const socket = this.getConnectedSocket('switch node');
+        if (!socket) return;
 
         const nodeData = this.nodeData?.nodes[nodeId];
         const friendlyName = nodeData ? this.getNodeAlias(nodeData) : nodeId;
@@ -365,7 +358,6 @@ export class SimulationNodesPanel extends BasePanel {
         };
         socket.emit('set_active_node', { node_id: nodeId });
 
-        // Log to console (if available)
         this.logToConsole(`Switching to node: ${friendlyName}`);
     }
 
@@ -373,17 +365,8 @@ export class SimulationNodesPanel extends BasePanel {
      * Refresh node list from backend
      */
     private refreshNodes(): void {
-        if (!this.socketManager) {
-            logger.warn('SimulationNodesPanel', 'Cannot refresh nodes: SocketManager not set');
-            return;
-        }
-
-        const socket = this.socketManager.getSocket();
-        if (!socket || !socket.connected) {
-            logger.warn('SimulationNodesPanel', 'Cannot refresh nodes: not connected');
-            this.logToConsole('ERROR: Not connected to BlueSky server', true);
-            return;
-        }
+        const socket = this.getConnectedSocket('refresh nodes');
+        if (!socket) return;
 
         logger.info('SimulationNodesPanel', 'Refreshing node list');
         socket.emit('get_nodes');
@@ -394,17 +377,8 @@ export class SimulationNodesPanel extends BasePanel {
      * Request a new simulation node from the backend
      */
     private requestAddNode(): void {
-        if (!this.socketManager) {
-            logger.warn('SimulationNodesPanel', 'Cannot add node: SocketManager not set');
-            return;
-        }
-
-        const socket = this.socketManager.getSocket();
-        if (!socket || !socket.connected) {
-            logger.warn('SimulationNodesPanel', 'Cannot add node: not connected');
-            this.logToConsole('ERROR: Not connected to BlueSky server', true);
-            return;
-        }
+        const socket = this.getConnectedSocket('add node');
+        if (!socket) return;
 
         logger.info('SimulationNodesPanel', 'Adding new node');
         socket.emit('add_nodes', { count: 1 });
@@ -416,17 +390,8 @@ export class SimulationNodesPanel extends BasePanel {
      * support; older servers ignore the request)
      */
     private killNode(nodeId: string): void {
-        if (!nodeId || !this.socketManager) {
-            logger.warn('SimulationNodesPanel', 'Cannot kill node: no node ID or SocketManager not set');
-            return;
-        }
-
-        const socket = this.socketManager.getSocket();
-        if (!socket || !socket.connected) {
-            logger.warn('SimulationNodesPanel', 'Cannot kill node: not connected');
-            this.logToConsole('ERROR: Not connected to BlueSky server', true);
-            return;
-        }
+        const socket = this.getConnectedSocket('kill node');
+        if (!socket) return;
 
         // BlueSky refuses to delete its last node (and echoes the refusal);
         // mirror that here for immediate feedback without a round-trip
@@ -448,11 +413,21 @@ export class SimulationNodesPanel extends BasePanel {
         this.logToConsole(`Killing node: ${friendlyName}`);
     }
 
+    /** The live WebATM socket, or null (after telling the user) when it is down. */
+    private getConnectedSocket(action: string): Socket | null {
+        const socket = this.socketManager?.getSocket();
+        if (!socket?.connected) {
+            logger.warn('SimulationNodesPanel', `Cannot ${action}: not connected`);
+            this.logToConsole('ERROR: Not connected to WebATM server', true);
+            return null;
+        }
+        return socket;
+    }
+
     /**
      * Log message to console (if console is available)
      */
     private logToConsole(message: string, isError: boolean = false): void {
-        // Access global console UI if available
         window.console_ui?.addMessage(message, isError ? 'console-error' : undefined);
     }
 

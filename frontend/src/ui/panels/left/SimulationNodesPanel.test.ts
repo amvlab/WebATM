@@ -284,6 +284,39 @@ describe('SimulationNodesPanel', () => {
         });
     });
 
+    describe('without a live WebATM socket', () => {
+        const emit = vi.fn();
+        const addMessage = vi.fn();
+
+        beforeEach(() => {
+            emit.mockClear();
+            addMessage.mockClear();
+            window.console_ui = { addMessage } as unknown as typeof window.console_ui;
+            panel.setSocketManager({
+                getSocket: () => ({ connected: false, on: vi.fn(), off: vi.fn(), emit }),
+            } as unknown as SocketManager);
+            panel.update(nodeInfo({ a: node(1), b: node(2) }, 'a'));
+        });
+
+        afterEach(() => {
+            window.console_ui = undefined;
+        });
+
+        it.each([
+            ['Refresh', () => document.getElementById('refresh-nodes')!.click()],
+            ['Add Node', () => document.getElementById('add-node')!.click()],
+            ['switching node', () => items()[1].click()],
+            ['kill', () => items()[1].querySelector<HTMLElement>('.node-kill-btn')!.click()],
+        ])('%s emits nothing and names the WebATM server', (_name, act) => {
+            act();
+
+            expect(emit).not.toHaveBeenCalled();
+            expect(addMessage).toHaveBeenCalledWith(
+                'ERROR: Not connected to WebATM server', 'console-error'
+            );
+        });
+    });
+
     it('destroy() removes the rendered node cards', () => {
         panel.update(nodeInfo({ a: node(1), b: node(2) }, 'a'));
         expect(items()).toHaveLength(2);
