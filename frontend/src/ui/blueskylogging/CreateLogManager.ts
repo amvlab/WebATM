@@ -113,6 +113,9 @@ export class CreateLogManager {
                 });
         }
 
+        // The next server (or a restarted one) may expose other variables
+        connectionStatus.onBlueSkyDisconnect(() => this.searchIndex?.clear());
+
         this.renderVariableGrid();
         this.setupEventListeners();
         this.isInitialized = true;
