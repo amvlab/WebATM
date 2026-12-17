@@ -768,6 +768,25 @@ class TestRoutedataHandler:
 
         assert fake_socketio.count("routedata") == 1
 
+    def test_only_active_node_sender_is_emitted(
+        self, proxy, fake_client, fake_socketio
+    ):
+        # Regression: a background node keeps sending its selected aircraft's
+        # route (and route-clear frames); callsigns are only unique per node.
+        self._activate(proxy, fake_client)
+        proxy.traffic_data = {"id": ["AC1"]}
+        fake_client.context.action = b"R"
+        route = {"acid": "AC1", "wplat": [52.0, 53.0], "wplon": [4.0, 5.0]}
+
+        fake_client.context.sender_id = b"\x01\x03"
+        on_routedata_received(route)
+        on_routedata_received({"acid": "AC1"})
+        assert fake_socketio.count("routedata") == 0
+
+        fake_client.context.sender_id = b"\x01\x02"
+        on_routedata_received(route)
+        assert fake_socketio.count("routedata") == 1
+
     def test_payload_without_acid_is_ignored(self, proxy, fake_client, fake_socketio):
         self._activate(proxy, fake_client)
 
