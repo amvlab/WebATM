@@ -5,6 +5,7 @@
  * - Enter in the host field respects the Connect button's disabled/hidden state
  * - a failed connect recomputes the Connect button state instead of
  *   unconditionally re-enabling it
+ * - editing the host field invalidates the last server-status probe
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
@@ -43,6 +44,7 @@ vi.mock('../utils/ThemeManager', () => ({
 import type { ModalEventHandler } from '../data/types';
 import { SettingsModal } from './SettingsModal';
 import { modalManager } from './ModalManager';
+import { serverManager } from './ServerManager';
 
 function buildSettingsDom(): void {
     document.body.innerHTML = `
@@ -202,6 +204,14 @@ describe('SettingsModal connect flow', () => {
         expect(connect.textContent).toBe('Connect');
         // Regression: the finally block used to re-enable unconditionally
         expect(connect.disabled).toBe(true);
+    });
+
+    it('editing the host field resets the status of the previously probed host', () => {
+        const input = document.getElementById('server-ip-input') as HTMLInputElement;
+        input.value = '10.0.0.5';
+        input.dispatchEvent(new Event('input'));
+
+        expect(serverManager.resetStatus).toHaveBeenCalledTimes(1);
     });
 
     it('restores the API key of a persisted MapTiler style on open', async () => {
