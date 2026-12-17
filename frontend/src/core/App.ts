@@ -156,6 +156,10 @@ export class App {
             }
         });
 
+        this.stateManager.subscribe('customWaypoints', (waypoints) => {
+            this.mapOverlay?.updateCustomWaypoints(waypoints);
+        });
+
         this.stateManager.subscribe('displayOptions', (newOptions) => {
             if (newOptions && this.mapOverlay) {
                 this.mapOverlay.updateDisplayOptions(newOptions);

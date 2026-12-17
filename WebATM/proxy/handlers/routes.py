@@ -2,7 +2,7 @@
 
 from ...logger import get_logger
 from ...utils import make_json_serializable
-from ._base import active_proxy
+from ._base import active_proxy, is_active_node, shared_context
 
 logger = get_logger()
 
@@ -11,12 +11,15 @@ def on_routedata_received(data):
     """Handle ROUTEDATA events carrying an aircraft's route.
 
     Serializes the route and emits a ``routedata`` event to connected web
-    clients. Frames that carry waypoints are only forwarded when the aircraft
-    is part of the active node's traffic, preventing flicker when switching
-    between nodes. Waypoint-less frames are BlueSky's route-clear broadcasts
-    (route display toggled off, or the aircraft was deleted) and are always
-    forwarded — the aircraft they refer to may already be gone from the
-    traffic, and clients need them to drop their cached route.
+    clients. Background nodes' frames are dropped: a node keeps sending a
+    selected aircraft's route straight to this client after the user switches
+    away (so the actonly subscription does not filter it), and callsigns are
+    only unique per node.
+
+    Waypoint frames are also dropped when the aircraft is not in the cached
+    traffic. Waypoint-less frames are BlueSky's route-clear broadcasts and
+    skip that check — the aircraft may already be deleted, and clients need
+    them to drop their cached route.
 
     Args:
         data (dict): ROUTEDATA payload with the aircraft ID (``acid``) and,
@@ -28,6 +31,9 @@ def on_routedata_received(data):
 
     if not proxy._get_safe_active_node():
         logger.debug("Route data ignored - no active node available")
+        return
+
+    if not is_active_node(proxy, shared_context(proxy)[0]):
         return
 
     route_aircraft_id = data.get("acid") if isinstance(data, dict) else None

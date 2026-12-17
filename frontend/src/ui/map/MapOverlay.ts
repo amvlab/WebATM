@@ -1,23 +1,18 @@
 import type { Map as MapLibreMap } from 'maplibre-gl';
-import { AircraftData, AircraftTrailHistory, DisplayOptions, RouteData } from '../../data/types';
+import { AircraftData, AircraftTrailHistory, CustomWaypoint, DisplayOptions, RouteData } from '../../data/types';
 import { MapDisplay } from './MapDisplay';
 import { AircraftRenderer } from './aircraft/AircraftRenderer';
 import { Aircraft2DRenderer } from './aircraft/Aircraft2DRenderer';
 import { AircraftRendererFactory } from './aircraft/AircraftRendererFactory';
 import type { IEntityRenderer } from './rendering/IEntityRenderer';
+import { restoreViewOnIdle, saveView } from './rendering/viewRestore';
+import type { SavedView } from './rendering/viewRestore';
 import { AircraftRoutes } from './aircraft/AircraftRoutes';
 import type { AircraftRoute3DRenderer } from './aircraft/AircraftRoute3DRenderer';
+import { CustomWaypointRenderer } from './navdata/CustomWaypointRenderer';
 import { StateManager } from '../../core/StateManager';
 import { logger } from '../../utils/Logger';
 import { normalizeLongitude } from '../../utils/geo';
-
-/** Camera snapshot taken before a Three.js layer change disturbs the viewport. */
-interface SavedView {
-    center: ReturnType<MapLibreMap['getCenter']>;
-    zoom: number;
-    pitch: number;
-    bearing: number;
-}
 
 /**
  * MapOverlay - Handles the map overlay information display
@@ -38,11 +33,13 @@ export class MapOverlay {
     private aircraft3DRenderer: IEntityRenderer<AircraftData> | null = null;
     private aircraftRoutes: AircraftRoutes | null = null;
     private aircraftRoute3DRenderer: AircraftRoute3DRenderer | null = null;
+    private customWaypointRenderer: CustomWaypointRenderer | null = null;
     private is3DOverlayActive: boolean = false;
     private is3DOverlayTransitioning: boolean = false;
     // Last toggle state requested by the user; may disagree with
     // is3DOverlayActive while an enable transition is in flight.
     private is3DOverlayDesired: boolean = false;
+    private cancelViewRestore: (() => void) | null = null;
     private aircraftCountElement: HTMLElement | null;
     private conflictCountElement: HTMLElement | null;
     private conflictTotalElement: HTMLElement | null;
@@ -74,7 +71,8 @@ export class MapOverlay {
         this.updateIntrusionCounts(0, 0);
         this.updateCursorPosition(null, null);
 
-        // Initialize aircraft routes FIRST so they appear below aircraft
+        // Custom waypoints and aircraft routes FIRST so they appear below aircraft
+        this.initializeCustomWaypoints(displayOptions);
         this.initializeAircraftRoutes(displayOptions);
 
         // Initialize aircraft renderer LAST so aircraft appear on top
@@ -110,6 +108,15 @@ export class MapOverlay {
         }
 
         logger.debug('MapOverlay', `3D overlay: ${this.is3DOverlayActive ? 'enabled' : 'disabled'}`);
+    }
+
+    private initializeCustomWaypoints(displayOptions: DisplayOptions): void {
+        const map = this.mapDisplay.getMap();
+        if (!map) return;
+
+        this.customWaypointRenderer = new CustomWaypointRenderer(map, displayOptions.mapLabelsTextSize);
+        // The server's waypoint list can arrive before the map is ready.
+        this.customWaypointRenderer.update(this.stateManager.getState().customWaypoints);
     }
 
     private initializeAircraftRoutes(displayOptions: DisplayOptions): void {
@@ -272,6 +279,11 @@ export class MapOverlay {
         }
     }
 
+    /** Show the active node's DEFWPT waypoints (complete list). */
+    public updateCustomWaypoints(waypoints: CustomWaypoint[]): void {
+        this.customWaypointRenderer?.update(waypoints);
+    }
+
     /** Load the server-recorded trail history into the 2D aircraft renderer. */
     public seedAircraftTrails(history: AircraftTrailHistory): void {
         this.getAircraftRenderer()?.seedTrails(history);
@@ -340,6 +352,8 @@ export class MapOverlay {
             this.aircraftRoutes.updateDisplayOptions(fullOptions);
         }
 
+        this.customWaypointRenderer?.setLabelSize(fullOptions.mapLabelsTextSize);
+
         if (this.is3DOverlayActive && this.aircraftRoute3DRenderer) {
             this.aircraftRoute3DRenderer.updateDisplayOptions(fullOptions);
         }
@@ -382,14 +396,14 @@ export class MapOverlay {
     private async doEnable3DOverlay(displayOptions: DisplayOptions, map: MapLibreMap): Promise<void> {
         logger.info('MapOverlay', 'Enabling 3D overlay...');
 
-        const savedView = this.saveView(map);
-
         const renderer3D = await AircraftRendererFactory.create3D(displayOptions, this.stateManager);
         if (!renderer3D) {
             logger.warn('MapOverlay', '3D renderer unavailable - keeping 2D-only rendering');
             return;
         }
 
+        // Snapshot after the chunk load, to keep a camera move made meanwhile.
+        const savedView = saveView(map);
         this.aircraft3DRenderer = renderer3D;
         this.aircraft3DRenderer.initialize(map);
         this.is3DOverlayActive = true;
@@ -469,7 +483,7 @@ export class MapOverlay {
             logger.info('MapOverlay', 'Disabling 3D overlay...');
 
             const map = this.mapDisplay.getMap();
-            const savedView = map ? this.saveView(map) : null;
+            const savedView = map ? saveView(map) : null;
 
             if (this.aircraftRoute3DRenderer) {
                 this.aircraftRoute3DRenderer.destroy();
@@ -493,25 +507,13 @@ export class MapOverlay {
         }
     }
 
-    private saveView(map: MapLibreMap): SavedView {
-        return {
-            center: map.getCenter(),
-            zoom: map.getZoom(),
-            pitch: map.getPitch(),
-            bearing: map.getBearing()
-        };
-    }
-
     /**
-     * Restore a camera snapshot once the map settles ('idle') after a 3D
-     * layer was added, removed, or rebuilt — Three.js WebGLRenderer
-     * setup/teardown disrupts MapLibre's viewport.
+     * Restore a camera snapshot after a 3D layer change (Three.js setup/teardown
+     * disrupts MapLibre's viewport). Only the latest request stays pending.
      */
     private restoreViewOnIdle(map: MapLibreMap, view: SavedView): void {
-        map.once('idle', () => {
-            map.jumpTo(view);
-            this.mapDisplay.resize();
-        });
+        this.cancelViewRestore?.();
+        this.cancelViewRestore = restoreViewOnIdle(map, view, () => this.mapDisplay.resize());
     }
 
     /** Recreate all renderer layers after a map style change. */
@@ -520,9 +522,10 @@ export class MapOverlay {
         // the Three.js layer, snapping the map back to its default view; only
         // needed when the 3D overlay is active (2D layers don't move the camera).
         const map = this.mapDisplay.getMap();
-        const savedView = map && this.is3DOverlayActive ? this.saveView(map) : null;
+        const savedView = map && this.is3DOverlayActive ? saveView(map) : null;
 
-        // Route layers first so they end up below aircraft
+        // Waypoint and route layers first so they end up below aircraft
+        this.customWaypointRenderer?.onStyleChange();
         if (this.aircraftRoutes) {
             this.aircraftRoutes.setupLayers();
         }
@@ -610,6 +613,7 @@ export class MapOverlay {
     }
 
     public destroy(): void {
+        this.cancelViewRestore?.();
         if (this.aircraft2DRenderer) {
             this.aircraft2DRenderer.destroy();
             this.aircraft2DRenderer = null;

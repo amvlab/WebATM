@@ -33,6 +33,7 @@ function makeMap(): MapLibreMap {
         getBearing: () => 0,
         on: vi.fn(),
         once: vi.fn(),
+        off: vi.fn(),
     } as unknown as MapLibreMap;
 }
 

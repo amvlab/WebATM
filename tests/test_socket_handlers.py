@@ -70,12 +70,17 @@ class TestConnectShapeEnvelopes:
         proxy.tracked_nodes[node_id] = {"node_id": FakeClient.act_id}
         shapes = {"polys": {"zone1": {"lat": [52.0], "lon": [4.0]}}}
         proxy.poly_data_by_node[node_id] = shapes
+        waypoints = [{"name": "ALPHA", "lat": 52.0, "lon": 4.0}]
+        proxy.custom_wpts_by_node[node_id] = waypoints
 
         second = socketio.test_client(app)
         try:
             received = {pkt["name"]: pkt["args"] for pkt in second.get_received()}
             assert received["poly"][0] == shapes
             assert received["polyline"][0] == {"polys": {}}
+            # DEFWPT waypoints cannot be re-requested from BlueSky, so the
+            # proxy's stored list is what a (re)loading browser is shown.
+            assert received["defwpt"][0] == {"waypoints": waypoints}
         finally:
             second.disconnect()
 

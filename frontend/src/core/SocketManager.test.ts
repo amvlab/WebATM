@@ -129,6 +129,36 @@ describe('SocketManager shape events', () => {
     });
 });
 
+describe('SocketManager defwpt (custom waypoints)', () => {
+    let stateManager: StateManager;
+
+    beforeEach(() => {
+        mockSocket.listeners.clear();
+        mockSocket.io.listeners.clear();
+        stateManager = new StateManager();
+        new SocketManager(stateManager);
+    });
+
+    it('replaces the stored waypoints with each complete list', () => {
+        const listener = vi.fn();
+        stateManager.subscribe('customWaypoints', listener);
+        const alpha = { name: 'ALPHA', lat: 52, lon: 4 };
+
+        mockSocket.fire('defwpt', { waypoints: [alpha] });
+        expect(stateManager.getState().customWaypoints).toEqual([alpha]);
+
+        mockSocket.fire('defwpt', { waypoints: [] });
+        expect(stateManager.getState().customWaypoints).toEqual([]);
+        expect(listener).toHaveBeenCalledTimes(2);
+    });
+
+    it('ignores a payload without a waypoint list', () => {
+        mockSocket.fire('defwpt', { waypoints: [{ name: 'ALPHA', lat: 52, lon: 4 }] });
+        mockSocket.fire('defwpt', {});
+        expect(stateManager.getState().customWaypoints).toHaveLength(1);
+    });
+});
+
 describe('SocketManager node_info', () => {
     let stateManager: StateManager;
 

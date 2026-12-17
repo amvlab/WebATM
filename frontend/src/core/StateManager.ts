@@ -33,6 +33,7 @@ export class StateManager {
             simInfo: null,
             aircraftData: null,
             aircraftTrailHistory: null,
+            customWaypoints: [],
             selectedAircraft: null,
             activeNode: null,
             serverStatus: 'unknown',
@@ -335,6 +336,7 @@ export class StateManager {
             simInfo: null,
             aircraftData: null,
             aircraftTrailHistory: null,
+            customWaypoints: [],
             selectedAircraft: null,
             activeNode: null,
             // Keyed by aircraft ID, which means nothing after a reset.

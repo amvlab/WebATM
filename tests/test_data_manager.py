@@ -35,6 +35,7 @@ class TestEmitClearedData:
         assert sim["sender_id"] is None
         assert fake_socketio.last("poly") == {"polys": {}}
         assert fake_socketio.last("polyline") == {"polys": {}}
+        assert fake_socketio.last("defwpt") == {"waypoints": []}
         assert fake_socketio.count("server_disconnected") == 1
 
     def test_no_emit_without_clients(self, proxy, fake_socketio):
@@ -69,6 +70,7 @@ class TestClearState:
         proxy.sim_data = {"scenname": "x"}
         proxy.was_connected = True
         proxy.poly_data_by_node["n1"] = {"polys": {}}
+        proxy.custom_wpts_by_node["n1"] = [{"name": "A", "lat": 1.0, "lon": 2.0}]
 
         proxy.data_mgr._clear_state()
 
@@ -78,6 +80,7 @@ class TestClearState:
         assert proxy.sim_data == {}
         assert proxy.was_connected is False
         assert proxy.poly_data_by_node == {}
+        assert proxy.custom_wpts_by_node == {}
         assert proxy.cmddict == {}
 
     def test_clear_state_context_variants_do_not_raise(self, proxy):

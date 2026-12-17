@@ -120,6 +120,7 @@ def register_socket_handlers(socketio, session_manager):
         # it would show "Connected (No Data)" before the user connects.
         emit("poly", snapshot["poly_data"] or {"polys": {}})
         emit("polyline", snapshot["polyline_data"] or {"polys": {}})
+        emit("defwpt", current_app.bluesky_proxy.data_mgr.custom_waypoints())
         # Flown-track history, so a browser joining mid-simulation shows
         # complete trails.
         emit("trails", current_app.bluesky_proxy.trail_mgr.snapshot())

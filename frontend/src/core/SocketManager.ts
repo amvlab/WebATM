@@ -10,6 +10,7 @@ import {
     PolylineData,
     InitialData,
     AircraftTrailHistory,
+    CustomWaypointData,
     CommandDictData,
     EchoData,
     Shape,
@@ -40,6 +41,7 @@ interface SocketEventHandlers {
     onSimInfo?: (data: SimInfo) => void;
     onAircraftData?: (data: AircraftData) => void;
     onTrailHistory?: (data: AircraftTrailHistory) => void;
+    onCustomWaypoints?: (data: CustomWaypointData) => void;
     onCommandResult?: (data: CommandResult) => void;
     onNodeInfo?: (data: NodeInfo) => void;
     onEcho?: (data: EchoData) => void;
@@ -138,6 +140,13 @@ export class SocketManager {
                 if (connectionStatus.isInDisconnectGrace()) return;
                 this.stateManager.updateState('aircraftTrailHistory', data);
             },
+            onCustomWaypoints: (data: CustomWaypointData) => {
+                // Not gated on the disconnect grace: the list is complete
+                // state, and the empty one sent on disconnect must land.
+                if (Array.isArray(data?.waypoints)) {
+                    this.stateManager.updateState('customWaypoints', data.waypoints);
+                }
+            },
             onNodeInfo: (data: NodeInfo) => {
                 // A disconnected proxy still answers get_nodes, with an
                 // empty list; only listed nodes prove the BlueSky link.
@@ -200,6 +209,7 @@ export class SocketManager {
         ['siminfo', 'onSimInfo'],
         ['acdata', 'onAircraftData'],
         ['trails', 'onTrailHistory'],
+        ['defwpt', 'onCustomWaypoints'],
         ['command_result', 'onCommandResult'],
         ['node_info', 'onNodeInfo'],
         ['echo', 'onEcho'],
