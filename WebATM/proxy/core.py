@@ -77,6 +77,9 @@ class BlueSkyProxy:
         self.poly_data_by_node = {}
         self.polyline_data_by_node = {}
 
+        # Per-node user-defined waypoints (DEFWPT); only the active node's show
+        self.custom_wpts_by_node = {}
+
         # Throttling for data emission (echo messages are never throttled)
         self.last_siminfo_emit = 0
         self.last_acdata_emit = 0

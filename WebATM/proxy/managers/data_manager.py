@@ -49,8 +49,8 @@ class DataManager:
         """Emit empty payloads to clear aircraft, sim info and shapes.
 
         Sends a ``server_disconnected`` event followed by empty ``acdata``,
-        ``siminfo``, ``poly`` and ``polyline`` events so the map fully resets
-        when the BlueSky server goes away. ``server_disconnected`` goes FIRST:
+        ``siminfo``, ``poly``, ``polyline`` and ``defwpt`` events so the map
+        fully resets when the BlueSky server goes away. ``server_disconnected`` goes FIRST:
         it opens the browser's deliberate-disconnect grace window, so the
         clearing payloads that follow cannot be mistaken for live data and
         flap the status back to connected for a moment.
@@ -67,12 +67,28 @@ class DataManager:
 
                 self.proxy.socketio.emit("poly", {"polys": {}})
                 self.proxy.socketio.emit("polyline", {"polys": {}})
+                self.proxy.socketio.emit("defwpt", {"waypoints": []})
 
                 logger.info(
                     "Sent cleared data (aircraft, sim data, and shapes) to web clients"
                 )
             except Exception as e:
                 logger.error(f"Error emitting cleared data: {e}")
+
+    def custom_waypoints(self):
+        """Return the active node's waypoints as a ``defwpt`` payload.
+
+        Returns:
+            dict: ``{"waypoints": [{"name", "lat", "lon"}, ...]}``, empty when
+            there is no active node.
+        """
+        active_node_id = self.proxy.node_mgr._get_safe_active_node()
+        return {"waypoints": self.proxy.custom_wpts_by_node.get(active_node_id, [])}
+
+    def _emit_custom_waypoints(self):
+        """Emit the active node's complete waypoint list (``defwpt`` event)."""
+        if self.proxy.socketio and self.proxy.connected_clients > 0:
+            self.proxy.socketio.emit("defwpt", self.custom_waypoints())
 
     def start_backup_timer(self):
         """Start (or restart) the 0.5 s backup emission timer."""
@@ -124,6 +140,7 @@ class DataManager:
         self.proxy.trail_mgr.clear()
         self.proxy.poly_data_by_node.clear()
         self.proxy.polyline_data_by_node.clear()
+        self.proxy.custom_wpts_by_node.clear()
 
         self.proxy.last_siminfo_emit = 0
         self.proxy.last_acdata_emit = 0

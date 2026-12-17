@@ -476,3 +476,40 @@ class TestDelegationToNetworkClient:
         proxy.bluesky_client = fake_client
         proxy.node_mgr.delnode(b"node")
         assert ("DELNODE", b"node", None) in fake_client.sent
+
+
+class TestCustomWaypointsFollowTheActiveNode:
+    def test_switch_emits_new_active_nodes_waypoints(
+        self, proxy, fake_client, fake_socketio
+    ):
+        node_a, node_b = b"\x01\x02\x03\x04\x81", b"\x01\x02\x03\x04\x82"
+        proxy.bluesky_client = fake_client
+        proxy.running = True
+        proxy.was_connected = True
+        for node in (node_a, node_b):
+            proxy.tracked_nodes[node.hex()] = {"node_id": node}
+        proxy.custom_wpts_by_node[node_a.hex()] = [
+            {"name": "ALPHA", "lat": 52.0, "lon": 4.0}
+        ]
+
+        fake_client.act_id = node_b
+        proxy.node_mgr._on_actnode_changed(node_b)
+        assert fake_socketio.last("defwpt") == {"waypoints": []}
+
+        fake_client.act_id = node_a
+        proxy.node_mgr._on_actnode_changed(node_a)
+        assert fake_socketio.last("defwpt") == {
+            "waypoints": [{"name": "ALPHA", "lat": 52.0, "lon": 4.0}]
+        }
+
+    def test_removed_node_forgets_its_waypoints(self, proxy, fake_client):
+        node = b"\x01\x02\x03\x04\x81"
+        proxy.bluesky_client = fake_client
+        proxy.tracked_nodes[node.hex()] = {"node_id": node}
+        proxy.custom_wpts_by_node[node.hex()] = [
+            {"name": "ALPHA", "lat": 52.0, "lon": 4.0}
+        ]
+
+        proxy.node_mgr._on_node_removed(node)
+
+        assert proxy.custom_wpts_by_node == {}

@@ -660,18 +660,11 @@ class TestSmokeHandlers:
         on_request_received(["POLY"])
         assert proxy.last_successful_update > 0
 
-    def test_defwpt_handler(self, proxy):
-        proxy.last_successful_update = 0
-        on_defwpt_received({"wpt": "ABC"})
-        assert proxy.last_successful_update > 0
-
     def test_placeholder_handlers_log_at_debug_only(self, proxy, caplog):
-        # A scenario load can carry many DEFWPT/REQUEST events; placeholder
-        # handlers must not spam the application log above DEBUG.
+        # Placeholder handlers must not spam the application log above DEBUG.
         with caplog.at_level(logging.DEBUG, logger="WebATM"):
-            on_defwpt_received({"custwplbl": ["WPT1"]})
             on_request_received(["POLY"])
-        assert caplog.records, "expected the placeholder handlers to log"
+        assert caplog.records, "expected the placeholder handler to log"
         assert all(r.levelno == logging.DEBUG for r in caplog.records)
 
     def test_plot_handler(self, proxy):
@@ -1263,3 +1256,139 @@ class TestPublishedPayloadsAreSwapped:
         # The live state did move on.
         assert proxy.cmddict == {"DEST": "acid,wpname"}
         assert "area1" not in proxy.poly_data_by_node[sender_hex]["polys"]
+
+
+class TestDefwptHandler:
+    """DEFWPT payloads as amvlab BlueSky sends them (captured from a live server)."""
+
+    NODE = b"NODE\x81"
+
+    @pytest.fixture
+    def defwpt(self, proxy, fake_client):
+        """Deliver one DEFWPT shared-state message from ``sender`` to the handler."""
+        proxy.bluesky_client = fake_client
+        proxy.running = True
+        proxy.was_connected = True
+        proxy.tracked_nodes[self.NODE.hex()] = {}
+        fake_client.act_id = self.NODE
+
+        def deliver(action, data, sender=self.NODE):
+            fake_client.context.action = action
+            fake_client.context.sender_id = sender
+            on_defwpt_received(data)
+
+        return deliver
+
+    def test_extend_adds_waypoints_and_emits_the_full_list(
+        self, proxy, fake_socketio, defwpt
+    ):
+        defwpt(b"E", {"custwplbl": ["ALPHA"], "custwplat": [52.0], "custwplon": [4.0]})
+        defwpt(
+            b"E",
+            {
+                "custwplbl": ["BRAVO", "CHARL"],
+                "custwplat": [53.0, 51.0],
+                "custwplon": [5.0, 3.0],
+            },
+        )
+
+        assert fake_socketio.last("defwpt") == {
+            "waypoints": [
+                {"name": "ALPHA", "lat": 52.0, "lon": 4.0},
+                {"name": "BRAVO", "lat": 53.0, "lon": 5.0},
+                {"name": "CHARL", "lat": 51.0, "lon": 3.0},
+            ]
+        }
+
+    def test_append_with_scalar_fields_adds_one_waypoint(
+        self, proxy, fake_socketio, defwpt
+    ):
+        defwpt(b"A", {"custwplbl": "ALPHA", "custwplat": 52, "custwplon": 4})
+        assert fake_socketio.last("defwpt") == {
+            "waypoints": [{"name": "ALPHA", "lat": 52.0, "lon": 4.0}]
+        }
+
+    def test_delete_removes_the_newest_waypoint_of_that_name(
+        self, proxy, fake_socketio, defwpt
+    ):
+        defwpt(
+            b"E",
+            {
+                "custwplbl": ["ALPHA", "BRAVO", "ALPHA"],
+                "custwplat": [52.0, 53.0, 10.0],
+                "custwplon": [4.0, 5.0, 20.0],
+            },
+        )
+        defwpt(b"D", {"custwplbl": "ALPHA"})
+
+        assert fake_socketio.last("defwpt") == {
+            "waypoints": [
+                {"name": "ALPHA", "lat": 52.0, "lon": 4.0},
+                {"name": "BRAVO", "lat": 53.0, "lon": 5.0},
+            ]
+        }
+
+    def test_delete_of_unknown_name_keeps_the_list(self, proxy, fake_socketio, defwpt):
+        defwpt(b"E", {"custwplbl": ["ALPHA"], "custwplat": [52.0], "custwplon": [4.0]})
+        defwpt(b"D", {"custwplbl": "NOPE"})
+        assert len(fake_socketio.last("defwpt")["waypoints"]) == 1
+
+    def test_replace_overwrites_the_list(self, proxy, fake_socketio, defwpt):
+        defwpt(b"E", {"custwplbl": ["ALPHA"], "custwplat": [52.0], "custwplon": [4.0]})
+        defwpt(b"R", {"custwplbl": ["BRAVO"], "custwplat": [53.0], "custwplon": [5.0]})
+        assert fake_socketio.last("defwpt") == {
+            "waypoints": [{"name": "BRAVO", "lat": 53.0, "lon": 5.0}]
+        }
+
+    def test_incomplete_or_non_finite_entries_are_skipped(
+        self, proxy, fake_socketio, defwpt
+    ):
+        defwpt(
+            b"E",
+            {
+                "custwplbl": ["OK", "NANLAT", "TEXT", 7],
+                "custwplat": [1.0, float("nan"), "x", 2.0],
+                "custwplon": [2.0, 3.0, 4.0, 5.0],
+            },
+        )
+        assert fake_socketio.last("defwpt") == {
+            "waypoints": [{"name": "OK", "lat": 1.0, "lon": 2.0}]
+        }
+
+    def test_background_node_waypoints_are_stored_but_not_emitted(
+        self, proxy, fake_socketio, defwpt
+    ):
+        other = b"NODE\x82"
+        defwpt(
+            b"E",
+            {"custwplbl": ["BG"], "custwplat": [1.0], "custwplon": [2.0]},
+            sender=other,
+        )
+        assert fake_socketio.count("defwpt") == 0
+        assert proxy.custom_wpts_by_node[other.hex()] == [
+            {"name": "BG", "lat": 1.0, "lon": 2.0}
+        ]
+
+    def test_published_list_is_swapped_not_mutated(self, proxy, defwpt):
+        defwpt(b"E", {"custwplbl": ["ALPHA"], "custwplat": [52.0], "custwplon": [4.0]})
+        published = proxy.custom_wpts_by_node[self.NODE.hex()]
+        defwpt(b"E", {"custwplbl": ["BRAVO"], "custwplat": [53.0], "custwplon": [5.0]})
+        defwpt(b"D", {"custwplbl": "ALPHA"})
+        assert published == [{"name": "ALPHA", "lat": 52.0, "lon": 4.0}]
+
+    def test_reset_of_the_active_node_clears_its_waypoints(
+        self, proxy, fake_socketio, defwpt
+    ):
+        defwpt(b"E", {"custwplbl": ["ALPHA"], "custwplat": [52.0], "custwplon": [4.0]})
+        on_reset_received("", sender_id=self.NODE)
+        assert fake_socketio.last("defwpt") == {"waypoints": []}
+        assert self.NODE.hex() not in proxy.custom_wpts_by_node
+
+    def test_malformed_payload_is_ignored(self, proxy, fake_socketio, defwpt):
+        defwpt(b"E", ["not", "a", "dict"])
+        assert fake_socketio.count("defwpt") == 0
+
+    def test_refreshes_the_liveness_timestamp(self, proxy, defwpt):
+        proxy.last_successful_update = 0
+        defwpt(b"E", {"custwplbl": ["ALPHA"], "custwplat": [52.0], "custwplon": [4.0]})
+        assert proxy.last_successful_update > 0

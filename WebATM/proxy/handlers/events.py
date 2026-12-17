@@ -12,12 +12,13 @@ logger = get_logger()
 def on_reset_received(data=None, *args, sender_id=None, **kwargs):
     """Handle RESET events from the BlueSky server.
 
-    Clears the stored polygon/polyline shapes for the node that sent the
-    reset. Browsers display the active node only, so when the resetting node
-    is the active one this also drops the cached aircraft and sim info and
-    emits the map-clearing ``acdata``/``poly``/``polyline`` payloads plus the
-    ``reset`` event — while a background node's reset must not wipe the active
-    node's display. When the sender or active node can't be resolved, the
+    Clears the stored polygon/polyline shapes and user-defined waypoints for
+    the node that sent the reset. Browsers display the active node only, so
+    when the resetting node is the active one this also drops the cached
+    aircraft and sim info and emits the map-clearing
+    ``acdata``/``poly``/``polyline``/``defwpt`` payloads plus the ``reset``
+    event — while a background node's reset must not wipe the active node's
+    display. When the sender or active node can't be resolved, the
     reset is accepted so a single-node display still works (same fallback as
     the SIMINFO/ACDATA active-node filter).
 
@@ -41,9 +42,11 @@ def on_reset_received(data=None, *args, sender_id=None, **kwargs):
         if not reset_node_id:
             return
 
-        # Only the resetting node's stored shapes are stale.
+        # Only the resetting node's stored shapes and waypoints are stale (a
+        # reset reloads BlueSky's navdb, dropping its DEFWPT waypoints).
         proxy.poly_data_by_node.pop(reset_node_id, None)
         proxy.polyline_data_by_node.pop(reset_node_id, None)
+        proxy.custom_wpts_by_node.pop(reset_node_id, None)
 
         if not is_active_node(proxy, sender_id):
             return
@@ -62,6 +65,7 @@ def on_reset_received(data=None, *args, sender_id=None, **kwargs):
             proxy.socketio.emit("acdata", cleared)
             proxy.socketio.emit("poly", {"polys": {}})
             proxy.socketio.emit("polyline", {"polys": {}})
+            proxy.socketio.emit("defwpt", {"waypoints": []})
             proxy.socketio.emit(
                 "reset",
                 {"reason": "BlueSky simulation reset", "timestamp": time.time()},

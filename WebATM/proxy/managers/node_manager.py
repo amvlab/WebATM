@@ -63,6 +63,7 @@ class NodeManager:
 
             self._emit_node_info()
             self._emit_active_node_poly_data()
+            self.proxy.data_mgr._emit_custom_waypoints()
             self._request_active_node_cmddict(node_id)
 
     def _request_active_node_cmddict(self, node_id):
@@ -177,9 +178,10 @@ class NodeManager:
         if node_id_str in self.proxy.tracked_nodes:
             del self.proxy.tracked_nodes[node_id_str]
             # The node is gone for good (IDs are never reused), so its cached
-            # shapes can never be served again.
+            # shapes and waypoints can never be served again.
             self.proxy.poly_data_by_node.pop(node_id_str, None)
             self.proxy.polyline_data_by_node.pop(node_id_str, None)
+            self.proxy.custom_wpts_by_node.pop(node_id_str, None)
             self._failover_active_node(node_id)
             self._emit_node_info()
 
