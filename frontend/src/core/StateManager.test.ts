@@ -219,10 +219,12 @@ describe('StateManager.reset', () => {
         sm.setSelectedAircraft('KL123');
         sm.setAircraftModelOverride('KL123', 'B747.glb');
         sm.addPolyData(poly());
+        sm.updateState('customWaypoints', [{ name: 'ALPHA', lat: 52, lon: 4 }]);
 
         sm.reset();
 
         const state = sm.getState();
+        expect(state.customWaypoints).toEqual([]);
         expect(state.serverStatus).toBe('running');
         expect(state.displayOptions.speedUnit).toBe('km/h');
         expect(state.aircraftData).toBeNull();

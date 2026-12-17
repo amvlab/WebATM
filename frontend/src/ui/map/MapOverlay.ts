@@ -1,5 +1,5 @@
 import type { Map as MapLibreMap } from 'maplibre-gl';
-import { AircraftData, AircraftTrailHistory, DisplayOptions, RouteData } from '../../data/types';
+import { AircraftData, AircraftTrailHistory, CustomWaypoint, DisplayOptions, RouteData } from '../../data/types';
 import { MapDisplay } from './MapDisplay';
 import { AircraftRenderer } from './aircraft/AircraftRenderer';
 import { Aircraft2DRenderer } from './aircraft/Aircraft2DRenderer';
@@ -9,6 +9,7 @@ import { restoreViewOnIdle, saveView } from './rendering/viewRestore';
 import type { SavedView } from './rendering/viewRestore';
 import { AircraftRoutes } from './aircraft/AircraftRoutes';
 import type { AircraftRoute3DRenderer } from './aircraft/AircraftRoute3DRenderer';
+import { CustomWaypointRenderer } from './navdata/CustomWaypointRenderer';
 import { StateManager } from '../../core/StateManager';
 import { logger } from '../../utils/Logger';
 import { normalizeLongitude } from '../../utils/geo';
@@ -32,6 +33,7 @@ export class MapOverlay {
     private aircraft3DRenderer: IEntityRenderer<AircraftData> | null = null;
     private aircraftRoutes: AircraftRoutes | null = null;
     private aircraftRoute3DRenderer: AircraftRoute3DRenderer | null = null;
+    private customWaypointRenderer: CustomWaypointRenderer | null = null;
     private is3DOverlayActive: boolean = false;
     private is3DOverlayTransitioning: boolean = false;
     // Last toggle state requested by the user; may disagree with
@@ -69,7 +71,8 @@ export class MapOverlay {
         this.updateIntrusionCounts(0, 0);
         this.updateCursorPosition(null, null);
 
-        // Initialize aircraft routes FIRST so they appear below aircraft
+        // Custom waypoints and aircraft routes FIRST so they appear below aircraft
+        this.initializeCustomWaypoints(displayOptions);
         this.initializeAircraftRoutes(displayOptions);
 
         // Initialize aircraft renderer LAST so aircraft appear on top
@@ -105,6 +108,15 @@ export class MapOverlay {
         }
 
         logger.debug('MapOverlay', `3D overlay: ${this.is3DOverlayActive ? 'enabled' : 'disabled'}`);
+    }
+
+    private initializeCustomWaypoints(displayOptions: DisplayOptions): void {
+        const map = this.mapDisplay.getMap();
+        if (!map) return;
+
+        this.customWaypointRenderer = new CustomWaypointRenderer(map, displayOptions.mapLabelsTextSize);
+        // The server's waypoint list can arrive before the map is ready.
+        this.customWaypointRenderer.update(this.stateManager.getState().customWaypoints);
     }
 
     private initializeAircraftRoutes(displayOptions: DisplayOptions): void {
@@ -267,6 +279,11 @@ export class MapOverlay {
         }
     }
 
+    /** Show the active node's DEFWPT waypoints (complete list). */
+    public updateCustomWaypoints(waypoints: CustomWaypoint[]): void {
+        this.customWaypointRenderer?.update(waypoints);
+    }
+
     /** Load the server-recorded trail history into the 2D aircraft renderer. */
     public seedAircraftTrails(history: AircraftTrailHistory): void {
         this.getAircraftRenderer()?.seedTrails(history);
@@ -334,6 +351,8 @@ export class MapOverlay {
         if (this.aircraftRoutes) {
             this.aircraftRoutes.updateDisplayOptions(fullOptions);
         }
+
+        this.customWaypointRenderer?.setLabelSize(fullOptions.mapLabelsTextSize);
 
         if (this.is3DOverlayActive && this.aircraftRoute3DRenderer) {
             this.aircraftRoute3DRenderer.updateDisplayOptions(fullOptions);
@@ -505,7 +524,8 @@ export class MapOverlay {
         const map = this.mapDisplay.getMap();
         const savedView = map && this.is3DOverlayActive ? saveView(map) : null;
 
-        // Route layers first so they end up below aircraft
+        // Waypoint and route layers first so they end up below aircraft
+        this.customWaypointRenderer?.onStyleChange();
         if (this.aircraftRoutes) {
             this.aircraftRoutes.setupLayers();
         }

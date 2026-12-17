@@ -271,6 +271,8 @@ export interface AppState {
   aircraftData: AircraftData | null;
   // Server-recorded trail history from the last socket connect.
   aircraftTrailHistory: AircraftTrailHistory | null;
+  // The active node's DEFWPT waypoints (complete list, replaced on change).
+  customWaypoints: CustomWaypoint[];
   selectedAircraft: string | null;
   activeNode: string | null;
   serverStatus: ServerStatus;
@@ -297,6 +299,21 @@ export interface AircraftTrailHistory {
   simt: number | null;
   /** [lon, lat] points per aircraft id, oldest first. */
   trails: Record<string, [number, number][]>;
+}
+
+/** A waypoint the user defined with BlueSky's DEFWPT command. */
+export interface CustomWaypoint {
+  name: string;
+  lat: number;
+  lon: number;
+}
+
+/**
+ * The active node's complete DEFWPT waypoint list (`defwpt` event): sent on
+ * socket connect, on every change, and emptied on reset/disconnect.
+ */
+export interface CustomWaypointData {
+  waypoints: CustomWaypoint[];
 }
 
 /**
