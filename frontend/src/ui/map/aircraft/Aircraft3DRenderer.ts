@@ -49,10 +49,7 @@ export class Aircraft3DRenderer implements IEntityRenderer<AircraftData> {
         this.whenStyleLoaded(map, () => this.addLayerToMap(map));
     }
 
-    /**
-     * Run `callback` once the map style can take layers. Aborts if the
-     * renderer is destroyed or moved to another map while waiting.
-     */
+    /** Like whenStyleReady, abandoned if the renderer is destroyed or re-homed meanwhile. */
     private whenStyleLoaded(map: MapLibreMap, callback: () => void): void {
         whenStyleReady(map, () => this.map === map, callback);
     }
@@ -116,14 +113,10 @@ export class Aircraft3DRenderer implements IEntityRenderer<AircraftData> {
     }
 
     destroy(): void {
-        if (this.unsubscribeOverrides) {
-            this.unsubscribeOverrides();
-            this.unsubscribeOverrides = null;
-        }
-        if (this.unsubscribeScaleOverrides) {
-            this.unsubscribeScaleOverrides();
-            this.unsubscribeScaleOverrides = null;
-        }
+        this.unsubscribeOverrides?.();
+        this.unsubscribeOverrides = null;
+        this.unsubscribeScaleOverrides?.();
+        this.unsubscribeScaleOverrides = null;
 
         try {
             if (this.map && this.map.getLayer(this.customLayer.id)) {
