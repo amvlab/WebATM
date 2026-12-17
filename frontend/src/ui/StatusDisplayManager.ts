@@ -1,12 +1,7 @@
 /**
- * Shared visual update for a status-indicator + status-text element pair.
- * Used by ServerManager and Controls (and anywhere else that renders a
- * "status pill" using the existing status-{running,stopped,…} CSS classes).
- *
- * Owners keep their own bookkeeping (event dispatch, state updates,
- * button-state recompute); this helper handles just the DOM plumbing so
- * the "remove all status-* classes, add status-${x}" block lives in one
- * place.
+ * DOM update for a status-indicator + status-text element pair (a "status
+ * pill" styled by the status-{running,stopped,…} CSS classes). Used by
+ * ServerManager; owners keep their own state and event dispatch.
  */
 
 const DEFAULT_STATUS_CLASSES = [

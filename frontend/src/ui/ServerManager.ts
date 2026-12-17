@@ -4,49 +4,33 @@ import { logger } from '../utils/Logger';
 import { onDOMReady } from '../utils/dom';
 import { StatusDisplayManager } from './StatusDisplayManager';
 
-/**
- * Server Management System
- * Handles BlueSky server control functionality including start/stop/restart operations,
- * status monitoring, and log management
- */
+/** Probes the BlueSky server ports and renders the Settings status pill. */
 export class ServerManager {
     private statusCheckInterval: number | null = null;
     private currentServerStatus: ServerStatus = 'unknown';
-    private isInitialized = false;
     private isConnectedToBlueSky = false;
+    private statusDisplay: StatusDisplayManager | null = null;
 
-    // Element references
-    private elements: {
-        // Status elements
-        statusTextModal: HTMLElement | null;
-        statusIndicatorModal: HTMLElement | null;
-    } = {
-        statusTextModal: null,
-        statusIndicatorModal: null
-    };
+    // Bumped by every probe and by resetStatus() so stale replies are dropped
+    private statusRequestId = 0;
 
     constructor() {
         logger.debug('ServerManager', 'Constructor called');
-        this.init();
-    }
-
-    private init(): void {
-        if (this.isInitialized) return;
         onDOMReady(() => this.initializeElements());
     }
 
     private initializeElements(): void {
         logger.debug('ServerManager', 'initializeElements called');
-        // Get status element references only
-        this.elements.statusTextModal = document.getElementById('server-status-text-modal');
-        this.elements.statusIndicatorModal = document.getElementById('server-status-indicator-modal');
+        this.statusDisplay = new StatusDisplayManager(
+            document.getElementById('server-status-text-modal'),
+            document.getElementById('server-status-indicator-modal')
+        );
 
-        // Subscribe to connection status changes
+        // Probe periodically only while connected to BlueSky
         connectionStatus.subscribe((status) => {
             const wasConnected = this.isConnectedToBlueSky;
             this.isConnectedToBlueSky = status.blueSkyConnected;
 
-            // Start or stop periodic checks based on connection status
             if (this.isConnectedToBlueSky && !wasConnected) {
                 logger.info('ServerManager', 'BlueSky connected - starting periodic status checks');
                 this.startStatusChecking();
@@ -56,77 +40,51 @@ export class ServerManager {
             }
         });
 
-        // Do an initial check regardless of connection state
+        // Initial check regardless of connection state
         this.checkServerStatus();
-
-        this.isInitialized = true;
     }
 
-
     /**
-     * Check current server status
-     * @param hostname Optional hostname to check (defaults to current server)
+     * Probe the BlueSky ports and show the result, unless a newer probe or
+     * resetStatus() came after.
+     * @param hostname Host to probe (defaults to the backend's configured server)
      */
     public async checkServerStatus(hostname?: string): Promise<void> {
-        try {
-            let response;
+        const requestId = ++this.statusRequestId;
+        const isLatest = (): boolean => requestId === this.statusRequestId;
 
-            if (hostname) {
-                // Check specific hostname via POST
-                response = await fetch('/api/server/status', {
+        try {
+            const response = hostname
+                ? await fetch('/api/server/status', {
                     method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                    },
+                    headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ hostname })
-                });
-            } else {
-                // Check current server via GET
-                response = await fetch('/api/server/status');
-            }
+                })
+                : await fetch('/api/server/status');
 
             const data: ServerStatusResponse = await response.json();
+            if (!isLatest()) return;
 
             if (data.status === 'success') {
-                const status: ServerStatus = data.running ? 'running' : 'stopped';
-                this.updateStatus(data.message, status);
+                this.updateStatus(data.message, data.running ? 'running' : 'stopped');
             } else {
                 this.updateStatus('Error checking status', 'unknown');
             }
         } catch (error) {
             logger.error('ServerManager', 'Error checking server status:', error);
-            this.updateStatus('Connection error', 'unknown');
+            if (isLatest()) this.updateStatus('Connection error', 'unknown');
         }
     }
 
-    /**
-     * Start periodic status checking
-     * Only starts if connected to BlueSky
-     */
+    /** Probe now, then every 10 seconds. */
     private startStatusChecking(): void {
-        // Stop any existing interval first
         this.stopStatusChecking();
-
-        // Only start periodic checks if connected to BlueSky
-        if (!this.isConnectedToBlueSky) {
-            logger.debug('ServerManager', 'Not starting periodic checks - not connected to BlueSky');
-            return;
-        }
-
-        logger.debug('ServerManager', 'Starting periodic status checks (every 10 seconds)');
-
-        // Check status immediately
         this.checkServerStatus();
-
-        // Then check every 10 seconds
         this.statusCheckInterval = window.setInterval(() => {
             this.checkServerStatus();
         }, 10000);
     }
 
-    /**
-     * Stop periodic status checking
-     */
     private stopStatusChecking(): void {
         if (this.statusCheckInterval !== null) {
             logger.debug('ServerManager', 'Stopping periodic status checks');
@@ -135,46 +93,31 @@ export class ServerManager {
         }
     }
 
-    /**
-     * Update server status display
-     */
     private updateStatus(message: string, status: ServerStatus): void {
         this.currentServerStatus = status;
-
-        new StatusDisplayManager(
-            this.elements.statusTextModal,
-            this.elements.statusIndicatorModal
-        ).update(message, status);
-
-        const event = new CustomEvent('serverStatusUpdate', {
+        this.statusDisplay?.update(message, status);
+        document.dispatchEvent(new CustomEvent('serverStatusUpdate', {
             detail: { status, message }
-        });
-        document.dispatchEvent(event);
+        }));
     }
 
-    /**
-     * Get current server status for external components
-     */
     public getServerStatus(): ServerStatus {
         return this.currentServerStatus;
     }
 
     /**
-     * Reset server status display to initial state
-     * Used when disconnecting to clear old status
+     * Reset to "not checked" when the last probe no longer applies (manual
+     * disconnect, host field edited); also discards any probe in flight.
      */
     public resetStatus(): void {
+        this.statusRequestId++;
         this.updateStatus('Click "Check Status"', 'unknown');
         logger.debug('ServerManager', 'Server status reset to initial state');
     }
 
-    /**
-     * Cleanup resources
-     */
     public destroy(): void {
         this.stopStatusChecking();
     }
 }
 
-// Export singleton instance
 export const serverManager = new ServerManager();

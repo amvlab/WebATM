@@ -239,6 +239,11 @@ export class SettingsModal {
                     this.connectToServer();
                 }
             });
+            // The pill and Connect button describe the last probed host;
+            // an edit makes that stale, so require a fresh check.
+            this.elements.serverIpInput.addEventListener('input', () => {
+                serverManager.resetStatus();
+            });
         }
 
         // Logger event handlers
@@ -640,58 +645,28 @@ export class SettingsModal {
         storage.remove(SettingsModal.SERVER_IP_KEY);
     }
 
-    /**
-     * Check server status
-     * @param hostname Optional hostname to check (defaults to current server input value)
-     */
-    private async checkServerStatus(hostname?: string): Promise<void> {
-        try {
-            // If no hostname provided, use the current value in the input field
-            const checkHostname = hostname || this.elements.serverIpInput?.value.trim() || 'localhost';
-
-            // Use ServerManager to check status and update display
-            await serverManager.checkServerStatus(checkHostname);
-
-            // Update local state from ServerManager
-            const currentStatus = serverManager.getServerStatus();
-            this.blueSkyServerRunning = currentStatus === 'running';
-
-            logger.debug('SettingsModal', `Server status checked for ${checkHostname}: ${currentStatus}`);
-        } catch (error) {
-            logger.error('SettingsModal', 'Error checking server status:', error);
-            this.blueSkyServerRunning = false;
-        }
+    /** Probe the host in the input field and record whether it is running. */
+    private async checkServerStatus(): Promise<void> {
+        const hostname = this.elements.serverIpInput?.value.trim() || 'localhost';
+        await serverManager.checkServerStatus(hostname);
+        this.blueSkyServerRunning = serverManager.getServerStatus() === 'running';
+        logger.debug('SettingsModal', `Server status checked for ${hostname}: ${this.blueSkyServerRunning}`);
     }
 
-    /**
-     * Manual server status check triggered by "Check Status" button
-     * Checks the hostname currently entered in the input field
-     */
+    /** "Check Status" button: probe the host currently in the input field. */
     private async manualCheckServerStatus(): Promise<void> {
+        const button = this.elements.checkStatusButton;
+        if (button) {
+            button.disabled = true;
+            button.textContent = 'Checking...';
+        }
         try {
-            // Get hostname from input field
-            const hostname = this.elements.serverIpInput?.value.trim() || 'localhost';
-
-            // Disable button and show checking state
-            if (this.elements.checkStatusButton) {
-                this.elements.checkStatusButton.disabled = true;
-                this.elements.checkStatusButton.textContent = 'Checking...';
-            }
-
-            logger.info('SettingsModal', `Manually checking server status for: ${hostname}`);
-
-            // Use ServerManager to check status and update display
-            await this.checkServerStatus(hostname);
-
-            // Update button state based on result
+            await this.checkServerStatus();
             this.updateConnectButtonState();
-        } catch (error) {
-            logger.error('SettingsModal', 'Error during manual status check:', error);
         } finally {
-            // Re-enable button
-            if (this.elements.checkStatusButton) {
-                this.elements.checkStatusButton.disabled = false;
-                this.elements.checkStatusButton.textContent = 'Check Status';
+            if (button) {
+                button.disabled = false;
+                button.textContent = 'Check Status';
             }
         }
     }
