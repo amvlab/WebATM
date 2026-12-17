@@ -109,13 +109,15 @@ describe('discoverVariableAttributes', () => {
         await expect(promise).resolves.toEqual([]);
     });
 
-    it('resolves null on not-found, timeout, and disconnected', async () => {
+    it('resolves [] when BlueSky answers that the variable does not exist', async () => {
         const deps = makeDeps();
         const notFound = discoverVariableAttributes('traf.nope', deps);
         await vi.waitFor(() => expect(deps.sendCommand).toHaveBeenCalled());
-        echo('Variable traf.nope not found');
-        await expect(notFound).resolves.toBeNull();
+        echo('Syntax error: Variable traf.nope not found');
+        await expect(notFound).resolves.toEqual([]);
+    });
 
+    it('resolves null when there is no answer (timeout or disconnected)', async () => {
         await expect(discoverVariableAttributes('traf', makeDeps({ timeoutMs: 30 }))).resolves.toBeNull();
 
         const offline = makeDeps({ isConnected: () => false });

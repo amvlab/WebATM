@@ -79,6 +79,65 @@ describe('VariableSearchIndex', () => {
     it('returns nothing for an empty query', () => {
         expect(makeIndex().search('   ')).toEqual([]);
     });
+
+    it('asks again for roots that got no answer (dialog opened while disconnected)', async () => {
+        const index = makeIndex();
+        index.seed(); // not connected: discovery resolves null
+        await vi.waitFor(() => expect(mockDiscover).toHaveBeenCalledTimes(2));
+        expect(index.search('gs')).toEqual([]);
+
+        // BlueSky is reachable now; the next search re-seeds the roots
+        mockDiscover.mockImplementation(async (parent: string) =>
+            parent === 'traf' ? ['gs', 'lat'] : []);
+        await vi.waitFor(() => expect(index.search('gs')).toEqual(['traf.gs']));
+    });
+
+    it('remembers parents BlueSky answered as empty instead of re-asking', async () => {
+        mockDiscover.mockResolvedValue([]);
+        const index = makeIndex();
+        index.search('traf.lat.x');
+        await vi.waitFor(() => expect(mockDiscover).toHaveBeenCalledWith('traf.lat', deps));
+        await vi.waitFor(() => expect(mockDiscover).toHaveBeenCalledTimes(3)); // traf, sim, traf.lat
+        index.search('traf.lat.x');
+        index.search('traf.lat.xy');
+        expect(mockDiscover).toHaveBeenCalledTimes(3);
+    });
+
+    it('drills into a parent with the spelling BlueSky reported, whatever case was typed', async () => {
+        mockDiscover.mockImplementation(async (parent: string) =>
+            parent === 'traf' ? ['Wind', 'perf'] :
+            parent === 'traf.Wind' ? ['vnorth'] :
+            parent === 'traf.perf' ? ['mass'] : []);
+        const index = makeIndex();
+        index.seed();
+        await vi.waitFor(() => expect(index.search('wind').length).toBe(1));
+
+        index.search('traf.wind.');
+        index.search('TRAF.PERF.');
+        await vi.waitFor(() => expect(index.search('traf.wind.')).toEqual(['traf.Wind.vnorth']));
+        await vi.waitFor(() => expect(index.search('TRAF.PERF.')).toEqual(['traf.perf.mass']));
+    });
+
+    it('clear() drops the index and ignores an answer still in flight', async () => {
+        let answer: (attrs: string[]) => void = () => undefined;
+        mockDiscover.mockImplementation((parent: string) => parent === 'traf'
+            ? new Promise<string[]>(resolve => { answer = resolve; })
+            : Promise.resolve([]));
+        const onUpdated = vi.fn();
+        const index = makeIndex(onUpdated);
+        index.seed();
+        await vi.waitFor(() => expect(mockDiscover).toHaveBeenCalledTimes(2));
+
+        index.clear();
+        answer(['oldvar']); // reply from the server we just left
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(onUpdated).not.toHaveBeenCalled();
+
+        mockDiscover.mockImplementation(async (parent: string) =>
+            parent === 'traf' ? ['newvar'] : []);
+        await vi.waitFor(() => expect(index.search('var')).toEqual(['traf.newvar']));
+    });
 });
 
 describe('VariableSuggestDropdown', () => {

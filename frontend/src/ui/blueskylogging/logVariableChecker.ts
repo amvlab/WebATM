@@ -27,11 +27,16 @@ export interface VariableCheckerDeps {
 const DEFAULT_TIMEOUT_MS = 2500;
 
 // The "found" reply names only the LAST component of the variable
-// ("Variable:   mass" for traf.perf.mass), so two concurrent LSVAR
-// round-trips could claim each other's reply. Serializing every round-trip
-// (checks AND attribute discoveries) through this one queue keeps each reply
-// attributable to exactly one pending LSVAR.
+// ("Variable:   mass" for traf.perf.mass), so concurrent LSVAR round-trips
+// could claim each other's reply. Every round-trip (checks and attribute
+// discoveries) therefore runs one at a time through this queue.
 let queue: Promise<unknown> = Promise.resolve();
+
+function enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const result = queue.then(task);
+    queue = result.catch(() => undefined);
+    return result;
+}
 
 function escapeRegExp(text: string): string {
     return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -92,10 +97,7 @@ async function checkOne(name: string, deps: VariableCheckerDeps): Promise<Variab
  * (callers should treat 'unknown' as "unverified", not as missing).
  */
 export function checkLogVariable(name: string, deps: VariableCheckerDeps): Promise<VariableCheckResult> {
-    const result = queue.then(() => checkOne(name, deps));
-    // The queue must survive a rejected check; results themselves never reject.
-    queue = result.catch(() => undefined);
-    return result;
+    return enqueue(() => checkOne(name, deps));
 }
 
 /** Check several variables (serialized); resolves to a name → result map. */
@@ -113,24 +115,21 @@ export async function checkLogVariables(
 /**
  * Discover the attribute names under a variable-explorer object (e.g. 'traf',
  * 'traf.perf') by parsing the `Attributes:` line of its LSVAR reply.
- * Resolves to the attribute names (WITHOUT the parent prefix), [] when the
- * variable exists but has no listed attributes (a leaf), and null when it
- * does not exist, no server is connected, or no reply arrives in time.
- * Serialized on the same queue as availability checks so replies never
- * cross-match.
+ * Resolves to the attribute names (WITHOUT the parent prefix), [] when
+ * BlueSky answered that there is nothing under it (a leaf, or no such
+ * variable), and null when there was no answer (no server connected, or no
+ * reply in time) so callers can ask again later.
  */
 export function discoverVariableAttributes(
     parent: string,
     deps: VariableCheckerDeps
 ): Promise<string[] | null> {
-    const result = queue.then(async (): Promise<string[] | null> => {
+    return enqueue(async (): Promise<string[] | null> => {
         if (!deps.isConnected()) return null;
         const reply = await lsvarOne(parent, deps);
-        if (reply.status !== 'found' || !reply.text) return null;
-        const match = reply.text.match(/(^|\n)\s*Attributes:\s*(.+)/);
+        if (reply.status === 'timeout') return null;
+        const match = reply.text?.match(/(^|\n)\s*Attributes:\s*(.+)/);
         if (!match) return [];
         return match[2].split(',').map(s => s.trim()).filter(s => s.length > 0);
     });
-    queue = result.catch(() => undefined);
-    return result;
 }

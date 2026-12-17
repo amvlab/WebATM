@@ -16,9 +16,9 @@ const ROOT_PARENTS = ['traf', 'sim'] as const;
 const MAX_SUGGESTIONS = 8;
 
 export class VariableSearchIndex {
-    // parent path -> attribute names under it (null = known to have none /
-    // not discoverable, so we do not retry every keystroke)
-    private attributes = new Map<string, string[] | null>();
+    // parent path -> attribute names under it, as answered by BlueSky ([] =
+    // nothing under it, remembered so it is not asked again every keystroke)
+    private attributes = new Map<string, string[]>();
     private pending = new Set<string>();
     private makeDeps: () => VariableCheckerDeps;
     private onUpdated: () => void;
@@ -33,31 +33,33 @@ export class VariableSearchIndex {
         this.onUpdated = onUpdated;
     }
 
-    /** Discover the root parents (called when the dialog opens). */
+    /** Discover the root parents (a no-op for those already answered). */
     public seed(): void {
         for (const parent of ROOT_PARENTS) {
             void this.discover(parent);
         }
     }
 
-    /** Forget everything (e.g. after connecting to a different server). */
+    /** Forget everything (the next server may expose other variables). */
     public clear(): void {
         this.attributes.clear();
-        this.pending.clear();
+        // A new set, so discover() can tell its answer is from before the clear
+        this.pending = new Set();
     }
 
     private async discover(parent: string): Promise<void> {
         if (this.attributes.has(parent) || this.pending.has(parent)) return;
-        this.pending.add(parent);
-        try {
-            const attrs = await discoverVariableAttributes(parent, this.makeDeps());
-            this.attributes.set(parent, attrs && attrs.length > 0 ? attrs : null);
-            if (attrs && attrs.length > 0) {
-                logger.debug('VariableSearchIndex', `${parent}: ${attrs.length} attributes`);
-                this.onUpdated();
-            }
-        } finally {
-            this.pending.delete(parent);
+        const pending = this.pending;
+        pending.add(parent);
+        const attrs = await discoverVariableAttributes(parent, this.makeDeps())
+            .catch(() => null);
+        pending.delete(parent);
+        // null = no answer: leave it unindexed so a later search asks again
+        if (attrs === null || pending !== this.pending) return;
+        this.attributes.set(parent, attrs);
+        if (attrs.length > 0) {
+            logger.debug('VariableSearchIndex', `${parent}: ${attrs.length} attributes`);
+            this.onUpdated();
         }
     }
 
@@ -65,12 +67,17 @@ export class VariableSearchIndex {
     private allNames(): string[] {
         const names: string[] = [];
         this.attributes.forEach((attrs, parent) => {
-            if (!attrs) return;
             for (const attr of attrs) {
                 names.push(`${parent}.${attr}`);
             }
         });
         return names;
+    }
+
+    /** `path` as the index spells it: LSVAR is case-sensitive, the search is not. */
+    private knownSpelling(path: string): string {
+        const lower = path.toLowerCase();
+        return [...ROOT_PARENTS, ...this.allNames()].find(n => n.toLowerCase() === lower) ?? path;
     }
 
     /**
@@ -81,15 +88,18 @@ export class VariableSearchIndex {
      * names stream into the index (onUpdated re-runs the search).
      */
     public search(query: string): string[] {
-        const q = query.trim().toLowerCase();
+        const typed = query.trim();
+        const q = typed.toLowerCase();
         if (!q) return [];
 
+        this.seed();
+
         // Lazy drill-down: everything up to the last dot names an object path
-        const lastDot = q.lastIndexOf('.');
+        const lastDot = typed.lastIndexOf('.');
         if (lastDot > 0) {
-            const parent = q.slice(0, lastDot);
-            if (/^[a-z_][a-z0-9_.]*$/.test(parent)) {
-                void this.discover(parent);
+            const parent = typed.slice(0, lastDot);
+            if (/^[A-Za-z_][A-Za-z0-9_.]*$/.test(parent)) {
+                void this.discover(this.knownSpelling(parent));
             }
         }
 
